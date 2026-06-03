@@ -1,0 +1,14 @@
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+aiosqlite>=0.20,<1
+httpx>=0.27,<1
+structlog>=24.4,<26
+pydantic>=2.10,<3
+pydantic-settings>=2.5,<3
+
+# Observability stack
+prometheus-client>=0.20,<1
+opentelemetry-api>=1.27,<2
+opentelemetry-sdk>=1.27,<2
+opentelemetry-instrumentation-fastapi>=0.48b0
+opentelemetry-exporter-otlp-proto-http>=1.27,<2
