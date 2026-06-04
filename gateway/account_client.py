@@ -1,21 +1,29 @@
 """HTTP client for the Account Service with Timeout + Retry + Circuit Breaker.
 
 Layering (outermost → innermost):
-    CircuitBreaker.call(...)
-        └── tenacity AsyncRetrying(stop=3, wait_exponential_jitter, retry_on=Connect/Timeout)
-                └── httpx.AsyncClient.post(..., timeout=3s)
 
-Rationale for the order: the breaker must short-circuit *before* tenacity runs,
-otherwise a downed dependency would still consume retry budget on every request
-and slow the gateway to a crawl. Inversely, the timeout must be *inside* the
-retry loop — each attempt gets its own budget, not the whole pipeline.
+    CircuitBreaker.call
+        └── tenacity AsyncRetrying (3 attempts, exponential jitter,
+                                    retry only on TimeoutException / ConnectError)
+                └── httpx.AsyncClient.request (per-attempt timeout)
+
+Rationale for the order:
+  * The breaker must short-circuit BEFORE tenacity runs, otherwise a downed
+    dependency still consumes retry budget on every request.
+  * The timeout must be INSIDE the retry loop, so each attempt gets its own
+    budget (not the whole pipeline).
+  * `retry_if_exception_type` is strictly `(TimeoutException, ConnectError)`
+    — 4xx responses bubble up immediately as `AccountServiceError`, never
+    consuming retry budget. This is the canonical anti-amplification rule.
 """
 from __future__ import annotations
 
 import asyncio
 import time
-from enum import Enum
-from typing import Any, Awaitable, Callable, Optional
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, Optional
 
 import httpx
 import structlog
@@ -31,14 +39,13 @@ from tenacity import (
 logger = structlog.get_logger()
 
 
-class CircuitState(str, Enum):
+class CircuitState(StrEnum):
     CLOSED = "CLOSED"
     OPEN = "OPEN"
     HALF_OPEN = "HALF_OPEN"
 
 
-# Numeric mapping for the Prometheus gauge — kept as an enum-adjacent constant so the
-# `/metrics` consumer can decode states without depending on Python repr.
+# Numeric mapping for the Prometheus gauge.
 CIRCUIT_STATE_VALUES: dict[CircuitState, int] = {
     CircuitState.CLOSED: 0,
     CircuitState.HALF_OPEN: 1,
@@ -51,26 +58,27 @@ class CircuitOpenError(Exception):
 
 
 class AccountServiceError(Exception):
-    """Non-retryable error from the Account Service (e.g., 4xx/5xx response)."""
+    """Non-retryable error from the Account Service (4xx / 5xx HTTP response)."""
 
     def __init__(self, status_code: int, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
 
 
-# These exceptions are *retryable* — only true transport failures, never HTTP-level errors.
-_RETRYABLE = (httpx.TimeoutException, httpx.ConnectError)
+# tenacity-retryable exceptions: ONLY true transport failures, never HTTP errors.
+_RETRYABLE_EXCEPTIONS = (httpx.TimeoutException, httpx.ConnectError)
 
 
-# Optional hook for the breaker to publish state transitions to /metrics.
 StateListener = Callable[[CircuitState], None]
+RetryListener = Callable[[str], None]
 
 
 class CircuitBreaker:
-    """Minimal in-memory breaker. asyncio.Lock guards every state transition."""
+    """In-memory circuit breaker. asyncio.Lock guards every state transition."""
 
     def __init__(
         self,
+        *,
         name: str = "account_service",
         failure_threshold: int = 3,
         recovery_seconds: float = 30.0,
@@ -89,26 +97,27 @@ class CircuitBreaker:
     def opened_at(self) -> Optional[float]:
         return self._opened_at
 
-    def _notify(self, new_state: CircuitState) -> None:
-        if self._on_state_change is not None:
-            try:
-                self._on_state_change(new_state)
-            except Exception:  # noqa: BLE001 — listener must not break the breaker
-                logger.warning("circuit_breaker_listener_failed", exc_info=True)
+    def reset(self) -> None:
+        """Reset state to CLOSED. Used by tests and operational tooling."""
+        self.state = CircuitState.CLOSED
+        self.failure_count = 0
+        self._opened_at = None
 
     async def call(self, fn: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any) -> Any:
-        # Pre-flight gate: in OPEN, only let one probe through after the cool-down.
         async with self._lock:
             if self.state == CircuitState.OPEN:
-                # Explicit raise instead of `assert`: `assert` evaporates under -O.
+                # `assert` evaporates under -O; raise explicitly so the invariant
+                # is enforced in every runtime configuration.
                 if self._opened_at is None:
-                    raise RuntimeError("CircuitBreaker invariant: OPEN but opened_at=None")
+                    raise RuntimeError(
+                        "CircuitBreaker invariant violated: state=OPEN but opened_at is None",
+                    )
                 if (time.monotonic() - self._opened_at) >= self.recovery_seconds:
                     self.state = CircuitState.HALF_OPEN
                     self._notify(CircuitState.HALF_OPEN)
                     logger.info("circuit_half_open", breaker=self.name)
                 else:
-                    raise CircuitOpenError("circuit breaker is OPEN")
+                    raise CircuitOpenError(f"circuit breaker '{self.name}' is OPEN")
 
         try:
             result = await fn(*args, **kwargs)
@@ -121,9 +130,17 @@ class CircuitBreaker:
                 self._record_success()
             return result
 
+    def _notify(self, new_state: CircuitState) -> None:
+        if self._on_state_change is None:
+            return
+        try:
+            self._on_state_change(new_state)
+        except Exception:
+            # Listener errors must never break the breaker itself.
+            logger.warning("circuit_breaker_listener_failed", exc_info=True)
+
     def _record_failure(self) -> None:
         if self.state == CircuitState.HALF_OPEN:
-            # Probe failed → straight back to OPEN with a fresh cool-down window.
             self.state = CircuitState.OPEN
             self._opened_at = time.monotonic()
             self._notify(CircuitState.OPEN)
@@ -135,7 +152,7 @@ class CircuitBreaker:
             self._opened_at = time.monotonic()
             self._notify(CircuitState.OPEN)
             logger.warning(
-                "circuit_opened", breaker=self.name, failures=self.failure_count
+                "circuit_opened", breaker=self.name, failures=self.failure_count,
             )
 
     def _record_success(self) -> None:
@@ -145,23 +162,33 @@ class CircuitBreaker:
             self._opened_at = None
             self._notify(CircuitState.CLOSED)
             logger.info("circuit_closed", breaker=self.name)
-        else:
+        elif self.failure_count != 0:
             self.failure_count = 0
 
 
-# Hook for /metrics retry-counter — set by main.py at app startup.
-RetryListener = Callable[[str], None]
+@dataclass(frozen=True)
+class _Operation:
+    """A named async operation passed through the resilience stack.
+
+    Bundling the operation name with the callable lets the retry/observability
+    layers tag metrics and structured logs correctly without threading the name
+    through every level as a positional argument.
+    """
+    name: str
+    run: Callable[[], Awaitable[Any]]
 
 
 class AccountClient:
     """Async client for the Account Service.
 
-    Holds a single httpx.AsyncClient for connection reuse; tests can replace it
-    via `set_client()` with an ASGITransport-backed client or a failing transport.
+    Owns a single `httpx.AsyncClient` for connection reuse. Tests can swap the
+    underlying client (e.g. ASGITransport or a failing transport) via
+    `set_client()`.
     """
 
     def __init__(
         self,
+        *,
         base_url: str,
         timeout: float,
         breaker: CircuitBreaker,
@@ -183,68 +210,71 @@ class AccountClient:
             self._client = None
 
     def set_client(self, client: httpx.AsyncClient) -> None:
-        """Inject a pre-built client (used by tests to wire ASGITransport)."""
+        """Inject a pre-built httpx client (used by tests to wire ASGITransport)."""
         self._client = client
 
+    # ── Public operations ────────────────────────────────────────────────────
     async def apply_transaction(
-        self, account_id: str, payload: dict[str, Any], trace_id: str
+        self, account_id: str, payload: dict[str, Any], trace_id: str,
     ) -> dict[str, Any]:
-        return await self.breaker.call(
-            self._with_retries, "apply_transaction", self._do_apply, account_id, payload, trace_id
+        op = _Operation(
+            name="apply_transaction",
+            run=lambda: self._do_apply(account_id, payload, trace_id),
         )
+        return await self.breaker.call(self._run_with_retries, op)
 
     async def get_balance(self, account_id: str, trace_id: str) -> dict[str, Any]:
-        return await self.breaker.call(
-            self._with_retries, "get_balance", self._do_balance, account_id, trace_id
+        op = _Operation(
+            name="get_balance",
+            run=lambda: self._do_balance(account_id, trace_id),
         )
+        return await self.breaker.call(self._run_with_retries, op)
 
-    async def _with_retries(
-        self, operation: str, fn: Callable[..., Awaitable[Any]], *args: Any
-    ) -> Any:
-        # tenacity is the *inner* layer: it retries only transport failures and
-        # leaves HTTP-level errors (AccountServiceError) to bubble up immediately.
-        def _before_sleep(state: RetryCallState) -> None:
-            # before_sleep fires between attempts, *not* after the last failure —
-            # so this is exactly the retry-attempt counter we want.
-            if self._on_retry is not None:
-                self._on_retry(operation)
-            exc = state.outcome.exception() if state.outcome else None
-            logger.warning(
-                "retry_attempt",
-                operation=operation,
-                attempt=state.attempt_number,
-                next_sleep_seconds=round(state.next_action.sleep, 3)
-                if state.next_action
-                else None,
-                error=str(exc) if exc else None,
-                error_type=type(exc).__name__ if exc else None,
-            )
-
+    # ── Internals ────────────────────────────────────────────────────────────
+    async def _run_with_retries(self, op: _Operation) -> Any:
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(3),
             wait=wait_exponential_jitter(initial=0.5, max=10),
-            retry=retry_if_exception_type(_RETRYABLE),
-            before_sleep=_before_sleep,
+            retry=retry_if_exception_type(_RETRYABLE_EXCEPTIONS),
+            before_sleep=lambda s: self._on_retry_attempt(op.name, s),
             reraise=True,
         ):
             with attempt:
-                return await fn(*args)
+                return await op.run()
+        # Unreachable: AsyncRetrying with reraise=True either returns or raises.
+        raise RuntimeError("AsyncRetrying exited without returning a value")
+
+    def _on_retry_attempt(self, operation: str, state: RetryCallState) -> None:
+        """tenacity `before_sleep` hook: emit a structured retry log line and
+        bump the Prometheus retry counter for this operation."""
+        if self._on_retry is not None:
+            self._on_retry(operation)
+        exc = state.outcome.exception() if state.outcome else None
+        next_sleep = round(state.next_action.sleep, 3) if state.next_action else None
+        logger.warning(
+            "retry_attempt",
+            operation=operation,
+            attempt=state.attempt_number,
+            next_sleep_seconds=next_sleep,
+            error=str(exc) if exc else None,
+            error_type=type(exc).__name__ if exc else None,
+        )
 
     def _outbound_headers(self, trace_id: str) -> dict[str, str]:
-        """Build the headers for an outbound call.
+        """Build headers for an outbound call.
 
-        Always carries `X-Trace-ID` (legacy spec contract). When an OpenTelemetry
-        span is active, `opentelemetry.propagate.inject` adds W3C `traceparent`
-        and (if configured) `tracestate` headers — this is what lets distributed
-        tracing work end-to-end through Starlette's BaseHTTPMiddleware, which
-        otherwise loses contextvars to a sub-task.
+        Always carries `X-Trace-ID` (legacy correlation contract). When an
+        OpenTelemetry span is active, `opentelemetry.propagate.inject` adds W3C
+        `traceparent` (and `tracestate` if configured) — explicit injection
+        bypasses Starlette's BaseHTTPMiddleware which can drop context across
+        sub-tasks.
         """
         headers: dict[str, str] = {"X-Trace-ID": trace_id}
         inject(headers)
         return headers
 
     async def _do_apply(
-        self, account_id: str, payload: dict[str, Any], trace_id: str
+        self, account_id: str, payload: dict[str, Any], trace_id: str,
     ) -> dict[str, Any]:
         client = self._require_client()
         resp = await client.post(
@@ -254,7 +284,6 @@ class AccountClient:
             timeout=self.timeout,
         )
         if resp.status_code >= 400:
-            # 4xx/5xx is a real HTTP response, not a transport failure — don't retry.
             raise AccountServiceError(resp.status_code, resp.text)
         return resp.json()
 
