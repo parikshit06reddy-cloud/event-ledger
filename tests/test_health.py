@@ -5,7 +5,6 @@ from datetime import datetime
 
 import pytest
 
-
 REQUIRED_KEYS = {"status", "service", "timestamp", "checks"}
 
 

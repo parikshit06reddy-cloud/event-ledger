@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import pytest
 
-
 EVENT = {
     "eventId": "evt-4xx-1",
     "accountId": "acct-4xx",

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import pytest
 
-
 EARLIER = {
     "eventId": "evt-T1",
     "accountId": "acct-ooo",

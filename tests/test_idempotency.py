@@ -5,7 +5,6 @@ import asyncio
 
 import pytest
 
-
 EVENT = {
     "eventId": "evt-dup-1",
     "accountId": "acct-dup",
