@@ -224,7 +224,7 @@ never produce a double-debit.
 | Concern | Implementation |
 |---|---|
 | **Distributed tracing** | OpenTelemetry SDK with FastAPI + httpx auto-instrumentation. `traceparent` propagates between services per W3C Trace Context. Legacy `X-Trace-ID` is honored *alongside* and attached to every OTel span as a searchable attribute. OTLP/HTTP exporter is configurable via `OTEL_EXPORTER_OTLP_ENDPOINT`. |
-| **Structured logs** | `structlog` JSON renderer on every log line. Every line carries `service`, `level`, `timestamp`, `trace_id` (legacy), `otel_trace_id` (W3C), plus any structured kwargs bound at the call site. uvicorn's plaintext access log is silenced; an `AccessLogMiddleware` emits one structured request line per HTTP transaction. |
+| **Structured logs** | `structlog` JSON renderer on every log line. Every line carries `service_name`, `log_level`, `timestamp`, `trace_id` (legacy), `otel_trace_id` (W3C), plus any structured kwargs bound at the call site. `trace_id` and `service_name` are bound per-request via token-based `bind_contextvars` / `reset_contextvars`, so a nested in-process ASGI call (gateway -> account-service) properly restores the outer service's context on exit. uvicorn's plaintext access log is silenced; an `AccessLogMiddleware` emits one structured request line per HTTP transaction. |
 | **Health endpoints** | `GET /health` on both services. Returns **HTTP 200** with `"status": "healthy"` when the local DB is reachable, **HTTP 503** with `"status": "degraded"` otherwise — so Docker / k8s probes actually detect failures (the original common bug was returning 200 with a "degraded" body). |
 | **Metrics — JSON** | `GET /metrics` returns the simple `{request_count, error_count}` snapshot the spec asks for. |
 | **Metrics — Prometheus** | `GET /prometheus` returns text exposition format with `gateway_requests_total`, `gateway_request_duration_seconds` (histogram), `gateway_circuit_breaker_state` (gauge — 0/1/2 = CLOSED/HALF_OPEN/OPEN), `gateway_retry_attempts_total`, `gateway_idempotency_hits_total`, `gateway_outbox_pending`. |
@@ -236,7 +236,7 @@ never produce a double-debit.
 - **Money is `decimal.Decimal` end-to-end, serialized as a JSON string.** IEEE 754 cannot exactly represent 0.10; storing money as float in a ledger is the canonical fintech anti-pattern. We accept JSON number *or* string on input (route the float through `str()` so binary-float artifacts can't sneak into the Decimal), persist as TEXT, sum with Python Decimal arithmetic, and emit Decimal-as-string on the wire. Clients reparse with their own arbitrary-precision library (Python `Decimal`, Java `BigDecimal`, JS `decimal.js`).
 - **Idempotency anchored in the DB, not the app.** Both services have a `PRIMARY KEY(event_id)` and catch `IntegrityError`. The application-level precheck is a fast-path optimization; the correctness guarantee comes from SQLite. This rules out races between two concurrent duplicates (verified by `test_concurrent_duplicate_submissions_safe`).
 - **Validate → check duplicate → call downstream → persist locally.** Inserting only *after* the Account Service succeeds means a 503 from the downstream leaves the Gateway DB clean. The client can safely resubmit the same eventId without orphaned state.
-- **Balance is never cached.** Account Service computes the sum of CREDITs minus DEBITs on every `/balance` call, using Python Decimal (not SQL `SUM`, which coerces TEXT through floats). Mathematically immune to out-of-order arrivals, and there is no cached counter to invalidate.
+- **Balance is materialized in an `accounts` row**, updated atomically inside the same `BEGIN IMMEDIATE` transaction as the matching `INSERT INTO transactions`. Reads are O(1) — a single indexed lookup — and the read-modify-write of `balance` cannot race against a concurrent inserter on the same account. Decimal arithmetic in Python avoids SQLite's `SUM` coercing TEXT through float. `Database.recompute_balance(account_id)` exists as the reconciliation path (O(n) scan of the transaction log) and is exercised in [tests/test_reconciliation.py](tests/test_reconciliation.py).
 - **`/health` returns 503 when degraded** so Docker's HEALTHCHECK and k8s probes can act on it. A 200 response with `"degraded"` in the body is operationally useless.
 - **No cross-service Python imports.** The two service packages share zero code; observability and tracing modules are deliberately duplicated. The rule of "independently runnable processes" is treated literally so either service can be deployed without touching the other.
 - **In-memory rate limiter on POST only.** Reads and probes (`/health`, `/metrics`) must stay available even under POST limits. Production multi-replica deploys would back this with Redis (algorithm unchanged, state store swapped).
@@ -321,8 +321,9 @@ can rely on a single error-handling code path:
 }
 ```
 
-Stable codes: `VALIDATION_ERROR`, `NOT_FOUND`, `ACCOUNT_SERVICE_UNAVAILABLE`,
-`ACCOUNT_ID_MISMATCH`, `RATE_LIMIT_EXCEEDED`.
+Stable codes: `VALIDATION_ERROR` (HTTP 400), `NOT_FOUND` (404),
+`ACCOUNT_ID_MISMATCH` (400), `RATE_LIMIT_EXCEEDED` (429),
+`ACCOUNT_SERVICE_UNAVAILABLE` (503), `INTERNAL_ERROR` (500).
 
 ## Lint & test
 
