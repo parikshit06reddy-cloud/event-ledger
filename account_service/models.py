@@ -1,7 +1,7 @@
 """Pydantic v2 schemas for the Account Service.
 
-Money is `decimal.Decimal` end-to-end and serialized as a JSON string on the
-wire. Same contract as the Event Gateway — defense in depth, not duplication.
+Money is `decimal.Decimal`, serialized as a JSON string. Same contract as the
+gateway, re-validated here independently rather than shared by import.
 """
 from __future__ import annotations
 
@@ -35,8 +35,8 @@ class TransactionCreate(BaseModel):
     @field_validator("amount", mode="before")
     @classmethod
     def _coerce_amount(cls, v: Any) -> Decimal:
-        # Route JSON-floats through str() so binary-float artefacts never
-        # leak into the Decimal. Reject NaN / Inf explicitly.
+        # Route JSON floats through str() so binary-float artifacts can't enter
+        # the Decimal; reject NaN/Inf, which some non-strict parsers emit.
         try:
             d = Decimal(str(v)) if isinstance(v, float) else Decimal(v)
         except (InvalidOperation, ValueError, TypeError):

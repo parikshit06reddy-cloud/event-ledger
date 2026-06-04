@@ -67,7 +67,7 @@ async def test_outbox_row_moves_to_dead_letter_after_max_attempts(gateway_with_d
 
     # Each replay attempt goes through tenacity (3 retries with jitter waits),
     # so we need a generous polling window. With max_attempts=2, two drain
-    # cycles fire — total typically 6-10s.
+    # cycles fire; total typically 6-10s.
     for _ in range(200):
         failed = await app.state.db.count_failed_outbox()
         if failed >= 1:
@@ -101,5 +101,5 @@ async def test_prometheus_exposes_dead_letter_gauge(gateway_with_dlq):
     resp = await client.get("/prometheus")
     body = resp.text
     assert "gateway_outbox_failed" in body
-    # 1 dead-letter row → gauge reads at least 1.
+    # 1 dead-letter row, so the gauge reads at least 1.
     assert "gateway_outbox_failed 1.0" in body

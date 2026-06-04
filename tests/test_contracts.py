@@ -4,9 +4,9 @@ Light-weight Pact-flavored contract: a single JSON document declares the
 endpoints the gateway depends on, the request shape it sends, and the
 response shape it expects. Both sides validate against it.
 
-Why not real Pact? The dependency footprint of `pact-python` is heavy for a
-take-home, and the value here is the *idea* of versioned contracts on the
-wire — not the specific Pact tooling.
+Why not real Pact? The dependency footprint of `pact-python` is heavy for this
+scope; the value here is the *idea* of versioned contracts on the wire, not the
+specific Pact tooling.
 """
 from __future__ import annotations
 

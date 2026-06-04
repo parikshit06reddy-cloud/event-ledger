@@ -1,4 +1,4 @@
-"""Token-bucket rate limiting on POST /events — 429 with Retry-After."""
+"""Token-bucket rate limiting on POST /events: 429 with Retry-After."""
 from __future__ import annotations
 
 import pytest
@@ -28,7 +28,7 @@ async def test_post_rate_limited_with_429(rate_limited_gateway):
         )
         assert resp.status_code in (201, 200), f"unexpected {resp.status_code} on call {i}"
 
-    # 3rd request → 429 with Retry-After header and structured body.
+    # 3rd request returns 429 with a Retry-After header and structured body.
     resp = await client.post("/events", json={**EVENT, "eventId": "evt-rl-3"})
     assert resp.status_code == 429
     body = resp.json()
@@ -44,11 +44,11 @@ async def test_get_endpoints_not_rate_limited(rate_limited_gateway):
 
     Strong assertion: after exhausting the POST bucket, the limiter holds
     exactly ONE bucket (for the POST client IP). Subsequent GETs must NOT
-    create new buckets — proving the middleware short-circuits the limiter
+    create new buckets, proving the middleware short-circuits the limiter
     for read traffic, not just that 429 happens to be absent.
     """
     client, app = rate_limited_gateway
-    # Exhaust the POST bucket — every POST creates / touches one IP bucket.
+    # Exhaust the POST bucket; every POST creates or touches one IP bucket.
     for i in range(3):
         await client.post("/events", json={**EVENT, "eventId": f"evt-burn-{i}"})
 
@@ -64,7 +64,7 @@ async def test_get_endpoints_not_rate_limited(rate_limited_gateway):
                 f"unexpected {resp.status_code} on read {path}"
             )
 
-    # GETs MUST NOT have created any new buckets — proves the middleware
+    # GETs must not have created any new buckets, proving the middleware
     # bypasses the limiter entirely for safe methods.
     assert limiter.bucket_count == bucket_count_after_posts, (
         f"GETs created buckets: was {bucket_count_after_posts}, now {limiter.bucket_count}"

@@ -1,14 +1,9 @@
-"""Observability stack: OpenTelemetry + structlog + structured access logs.
+"""Observability: OpenTelemetry tracing + structlog JSON logs + access logs.
 
-Per-request `trace_id` and `service_name` are bound into structlog's
-contextvars on entry and reset to the *previous* values on exit. The token-
-based reset means that when a service is called via an in-process ASGI
-transport (which happens in tests for gateway -> account-service), the
-inner service's middleware does not clobber the outer service's context
-when it finishes.
-
-The processor chain emits `log_level` and `service_name` (spec field names),
-plus `timestamp`, `trace_id`, `otel_trace_id`, and the event keyword.
+`trace_id` / `service_name` are bound per-request via token-based contextvars
+(bind on entry, reset on exit) so a nested in-process ASGI call (gateway to
+account-service in tests) restores the outer service's context instead of
+clobbering it.
 """
 from __future__ import annotations
 
@@ -32,23 +27,19 @@ from starlette.responses import Response
 TRACE_HEADER = "X-Trace-ID"
 
 
-# Track services that have already configured tracing in this process so the
-# second call (e.g. when both services boot in the same test process) is a
-# no-op rather than silently sharing a TracerProvider tagged with the wrong
-# service name.
+# Guard so a second boot in the same process (both services in tests) is a
+# no-op and can't share a TracerProvider tagged with the wrong service name.
 _initialized_services: set[str] = set()
 
 
 def configure_logging(service_name: str) -> None:
     """Configure structlog + stdlib logging with a JSON renderer.
 
-    service_name is intentionally NOT closed-over here; it is bound per-request
-    in TracingMiddleware via contextvars, so the same global structlog config
-    correctly tags every service's logs in a multi-service test process.
+    service_name is bound per-request in TracingMiddleware (not closed-over here)
+    so one global config tags every service correctly in a shared test process.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
-    # uvicorn's plaintext access log is silenced; AccessLogMiddleware emits a
-    # structured equivalent.
+    # Silence uvicorn's plaintext access log; AccessLogMiddleware emits JSON.
     logging.getLogger("uvicorn.access").disabled = True
     structlog.configure(
         processors=[
@@ -60,10 +51,8 @@ def configure_logging(service_name: str) -> None:
         ],
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
         logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
-        # cache_logger_on_first_use=False: each `log.info(...)` call resolves
-        # the current processor chain. The microsecond-per-call overhead is
-        # negligible for an HTTP service, and it makes log capture / processor
-        # swaps work correctly in tests.
+        # Re-resolve the processor chain per call so test log-capture / processor
+        # swaps work; the per-call overhead is negligible for an HTTP service.
         cache_logger_on_first_use=False,
     )
 
@@ -102,11 +91,11 @@ def instrument_app(app: Any) -> None:
         httpx_instrumentor.instrument()
 
 
-# ── structlog processors ────────────────────────────────────────────────────
+# structlog processors
 def _log_level_processor(
     _logger: Any, method_name: str, event_dict: dict[str, Any],
 ) -> dict[str, Any]:
-    """Emit `log_level` (spec field name) instead of structlog's default `level`."""
+    """Emit `log_level` instead of structlog's default `level` key."""
     event_dict["log_level"] = method_name
     return event_dict
 
@@ -121,12 +110,12 @@ def _otel_trace_id_processor(
     return event_dict
 
 
-# ── Middleware ──────────────────────────────────────────────────────────────
+# Middleware
 class TracingMiddleware(BaseHTTPMiddleware):
     """Bind `trace_id` and `service_name` for the duration of the request.
 
-    Token-based bind/reset (vs clear_contextvars) ensures that nested ASGI calls
-    restore the outer service's context on exit instead of wiping it.
+    Token-based bind/reset (vs clear_contextvars) lets nested ASGI calls restore
+    the outer service's context on exit instead of wiping it.
     """
 
     def __init__(self, app: Any, service_name: str) -> None:
@@ -137,8 +126,7 @@ class TracingMiddleware(BaseHTTPMiddleware):
         trace_id = request.headers.get(TRACE_HEADER) or str(uuid.uuid4())
         request.state.trace_id = trace_id
 
-        # Attach the legacy ID as a span attribute so it is searchable in Jaeger
-        # alongside the W3C trace_id.
+        # Expose the legacy ID as a span attribute, searchable in Jaeger.
         span = trace.get_current_span()
         if span is not None and span.get_span_context().is_valid:
             span.set_attribute("x_trace_id", trace_id)

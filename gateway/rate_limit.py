@@ -1,15 +1,9 @@
 """In-memory per-client token-bucket rate limiter.
 
-Bounded memory: idle buckets are evicted lazily after `idle_ttl_seconds`,
-and a hard `max_buckets` cap evicts the least-recently-used bucket when
-exceeded. This prevents the per-IP bucket map from growing unboundedly in a
-long-running process behind a public load balancer.
-
-For multi-replica deployments, swap the in-memory store for Redis (e.g.
-`INCR rate:{ip}:{minute}` + `PEXPIRE`). The middleware contract is unchanged.
-
-429 responses include a `Retry-After` header per RFC 6585 §4 and the standard
-gateway error envelope.
+Memory is bounded: idle buckets expire after `idle_ttl_seconds` and a hard
+`max_buckets` cap evicts the LRU bucket, so the per-IP map can't grow without
+limit. For multi-replica deploys, swap the store for Redis; the middleware
+contract is unchanged. 429s carry `Retry-After` and the standard error envelope.
 """
 from __future__ import annotations
 
@@ -29,7 +23,7 @@ from gateway.errors import ErrorCode, build_error
 logger = structlog.get_logger()
 
 
-# Defaults: reasonable for a take-home; production would tune these via env.
+# Sensible defaults; production would tune these via env.
 DEFAULT_MAX_BUCKETS = 10_000
 DEFAULT_IDLE_TTL_SECONDS = 600.0
 
@@ -87,10 +81,8 @@ class RateLimiter:
         async with self._lock:
             now = time.monotonic()
 
-            # Lazy idle-TTL eviction. OrderedDict insertion order doubles as
-            # last-touched order (move_to_end on each access), so we only need
-            # to inspect the front until we hit a non-idle bucket. This stays
-            # O(k) where k is the number of newly-idle buckets, amortized O(1).
+            # Lazy idle-TTL eviction: the OrderedDict is kept in last-touched
+            # order, so evicting from the front until a live bucket is amortized O(1).
             while self._buckets:
                 oldest_key = next(iter(self._buckets))
                 oldest_bucket = self._buckets[oldest_key]
@@ -115,7 +107,7 @@ class RateLimiter:
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Enforce the quota on writes only. Reads, health, and metrics endpoints
-    are exempt by design — they must stay available even under POST throttling."""
+    are exempt by design: they must stay available even under POST throttling."""
 
     _PROTECT_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
     _EXEMPT_PATHS = frozenset({"/health", "/metrics", "/prometheus"})

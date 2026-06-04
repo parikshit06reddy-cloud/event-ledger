@@ -1,19 +1,11 @@
-"""Outbox replay worker — async fallback when the Account Service is unreachable.
+"""Outbox replay worker: async fallback when the Account Service is unreachable.
 
-Flow when `OUTBOX_FALLBACK_ENABLED=true`:
-
-  1. `POST /events`: when the downstream call fails (CircuitOpen / ConnectError
-     / TimeoutException / AccountServiceError), the gateway persists the event
-     locally so reads continue to work AND enqueues a copy in the `outbox`
-     table. The client receives HTTP 202 Accepted + `code=ACCOUNT_SERVICE_QUEUED`.
-  2. A background asyncio task wakes every `poll_interval_seconds`, scans the
-     outbox for rows with `status='pending'` and `attempts < max_attempts`,
-     and replays each through `account_client.apply_transaction(...)` — the
-     same circuit breaker + tenacity + per-attempt timeout still apply.
-  3. Rows that succeed are marked `done`. Rows that fail update `attempts`
-     and `last_error`. Once `attempts == max_attempts`, the row transitions
-     to `status='failed'` (dead-letter) — no more replay attempts. Operators
-     see the count via `gateway_outbox_failed` Prometheus gauge.
+Active only when `OUTBOX_FALLBACK_ENABLED=true`. On a failed downstream call,
+`POST /events` persists the event locally and enqueues a copy (client gets 202).
+A background task polls every `poll_interval_seconds` and replays pending rows
+through the same breaker/retry/timeout stack: success marks the row `done`,
+failure bumps `attempts`, and reaching `max_attempts` marks it `failed`
+(dead-letter, surfaced via the `gateway_outbox_failed` gauge).
 """
 from __future__ import annotations
 
@@ -110,9 +102,8 @@ class OutboxWorker:
             event_id: str = row["event_id"]
             payload: dict = row["payload"]
             current_attempts: int = row["attempts"]
-            # Fresh UUID per replay so any downstream OTel context starts a new
-            # root span; the original event_id is still searchable as a span
-            # attribute on the account-service side.
+            # Fresh trace id per replay starts a new root span; the original
+            # event_id stays searchable as a span attribute downstream.
             replay_trace_id = str(uuid.uuid4())
 
             try:
@@ -120,7 +111,7 @@ class OutboxWorker:
                     payload["accountId"], payload, replay_trace_id,
                 )
             except (httpx.TimeoutException, httpx.ConnectError) as exc:
-                # Transport still broken — stop draining this tick to avoid
+                # Transport still broken: stop draining this tick to avoid
                 # hammering a downed dependency.
                 await self._record_attempt(event_id, str(exc), current_attempts)
                 logger.warning(

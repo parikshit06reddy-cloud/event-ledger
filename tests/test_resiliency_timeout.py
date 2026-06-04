@@ -1,4 +1,4 @@
-"""Timeout-path resiliency — the spec's hidden third leg.
+"""Timeout-path resiliency: the third failure mode alongside connect errors.
 
 The other resiliency tests cover the ConnectError path. This test exercises
 the *timeout* path: a downstream that accepts the connection but never
@@ -25,7 +25,7 @@ async def test_post_503_when_downstream_hangs(gateway_with_slow_downstream):
     resp = await client.post("/events", json=EVENT)
     assert resp.status_code == 503
     assert resp.json()["error"]["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
-    # The per-attempt timeout fires, tenacity retries → exactly 3 transport attempts.
+    # The per-attempt timeout fires and tenacity retries: exactly 3 transport attempts.
     assert slow.calls == 3
 
 

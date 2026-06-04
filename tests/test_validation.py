@@ -8,7 +8,7 @@ All errors share the standard envelope:
       "traceId": "..."
     }
 
-Validation failures return HTTP 400 per the assessment spec.
+Validation failures return HTTP 400.
 """
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ async def test_valid_event_accepted(gateway_client):
     assert resp.status_code == 201
     body = resp.json()
     assert body["eventId"] == "evt-valid-1"
-    # Decimal-as-string wire format — `10.0` arrived as float, stored exactly.
+    # Decimal-as-string wire format: `10.0` arrived as float, stored exactly.
     assert body["amount"] == "10.0"
 
 

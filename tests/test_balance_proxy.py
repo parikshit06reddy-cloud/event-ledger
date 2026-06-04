@@ -1,4 +1,4 @@
-"""Gateway-side GET /accounts/{accountId}/balance — proxies through resilience stack."""
+"""Gateway-side GET /accounts/{accountId}/balance, proxied through the resilience stack."""
 from __future__ import annotations
 
 import pytest
@@ -25,8 +25,8 @@ async def test_balance_proxy_happy_path(gateway_client, account_client):
 
 @pytest.mark.asyncio
 async def test_balance_proxy_503_when_downstream_down(gateway_with_failing_downstream):
-    """Spec REQUIREMENT 9: balance queries return a clear error when downstream
-    is unreachable. We return 503 with the standard error envelope."""
+    """Balance queries return a clear 503 (standard error envelope) when the
+    downstream is unreachable, rather than hanging or surfacing a 500."""
     client, _failing, _app = gateway_with_failing_downstream
     resp = await client.get("/accounts/acct-anything/balance")
     assert resp.status_code == 503

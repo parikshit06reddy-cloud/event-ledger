@@ -1,8 +1,8 @@
 """Trace propagation: legacy X-Trace-ID + W3C traceparent (OpenTelemetry).
 
 The gateway honors BOTH propagation strategies simultaneously:
-  * X-Trace-ID — original spec contract, simple opaque correlation ID.
-  * W3C `traceparent` — standardized 128-bit trace_id + 64-bit span_id, what
+  * X-Trace-ID: simple opaque correlation ID.
+  * W3C `traceparent`: standardized 128-bit trace_id + 64-bit span_id, what
     every OTel-instrumented service speaks. Auto-injected by the httpx
     OTel instrumentation on every outbound call.
 """
@@ -63,7 +63,7 @@ async def test_w3c_traceparent_header_propagates(gateway_with_recording):
     resp = await gateway_client.post("/events", json=event)
     assert resp.status_code == 201
     downstream = recording.requests[0]
-    # Header may be lowercased by httpx — case-insensitive lookup.
+    # Header may be lowercased by httpx, so use a case-insensitive lookup.
     tp = downstream.headers.get("traceparent") or downstream.headers.get("Traceparent")
     assert tp is not None, "OpenTelemetry did not inject traceparent header"
     assert TRACEPARENT_RE.match(tp), f"malformed traceparent: {tp}"
@@ -75,7 +75,7 @@ async def test_account_service_log_carries_propagated_trace_id(
 ):
     """End-to-end trace continuity. The Account Service's structured log
     output MUST carry the same trace_id the client originally passed to the
-    gateway — proves header propagation reaches structured logging, not just
+    gateway. This proves header propagation reaches structured logging, not just
     that an outbound HTTP header was set.
     """
     trace_id = "trace-end-to-end-verify-abc"
@@ -102,7 +102,7 @@ async def test_account_service_log_carries_propagated_trace_id(
 
     # And the gateway's own confirmation log (emitted AFTER the nested account
     # service call) must still carry the original trace_id and the gateway's
-    # service_name — proves token-based contextvar reset works on nested ASGI.
+    # service_name, proving token-based contextvar reset works on nested ASGI.
     gw_logs = [
         e for e in captured_log_entries
         if e.get("event") == "event_recorded"

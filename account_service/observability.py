@@ -1,11 +1,8 @@
-"""Observability stack for the Account Service: OTel + structlog + access logs.
+"""Observability for the Account Service: OTel + structlog + access logs.
 
-Intentionally a near-duplicate of `gateway.observability` so the two services
-have ZERO cross-imports (REQUIREMENT 5: service separation).
-
-Per-request `trace_id` and `service_name` are bound into structlog's
-contextvars on entry and reset to the previous values on exit; nested ASGI
-calls therefore correctly restore the outer service's context.
+Near-duplicate of `gateway.observability` so the services share no imports.
+`trace_id` / `service_name` are bound per-request via token-based contextvars
+so nested ASGI calls restore the outer context.
 """
 from __future__ import annotations
 
@@ -35,9 +32,8 @@ _initialized_services: set[str] = set()
 def configure_logging(service_name: str) -> None:
     """Configure structlog + stdlib logging with a JSON renderer.
 
-    service_name is bound per-request by TracingMiddleware via contextvars,
-    not closed-over here, so the same global structlog config correctly tags
-    every service's logs in a multi-service test process.
+    service_name is bound per-request in TracingMiddleware (not closed-over here)
+    so one global config tags every service correctly in a shared test process.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     logging.getLogger("uvicorn.access").disabled = True
@@ -85,7 +81,7 @@ def instrument_app(app: Any) -> None:
         FastAPIInstrumentor.instrument_app(app, excluded_urls="/health,/metrics,/prometheus")
 
 
-# ── structlog processors ────────────────────────────────────────────────────
+# structlog processors
 def _log_level_processor(
     _logger: Any, method_name: str, event_dict: dict[str, Any],
 ) -> dict[str, Any]:
@@ -103,7 +99,7 @@ def _otel_trace_id_processor(
     return event_dict
 
 
-# ── Middleware ──────────────────────────────────────────────────────────────
+# Middleware
 class TracingMiddleware(BaseHTTPMiddleware):
     """Bind `trace_id` and `service_name` for the duration of the request.
 

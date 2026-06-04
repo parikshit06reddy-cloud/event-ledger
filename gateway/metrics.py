@@ -1,18 +1,11 @@
-"""Metrics for the Event Gateway — exposed in two formats.
+"""Metrics for the Event Gateway, one `Metrics` instance behind two exposers.
 
-  * `GET /metrics`     — JSON snapshot (backward-compatible with the original
-                         spec; easy to assert against in tests).
-  * `GET /prometheus`  — Prometheus exposition format, scrape-ready.
+  * `GET /metrics`    : JSON snapshot (simple, easy to assert in tests).
+  * `GET /prometheus` : scrape-ready exposition format.
 
-The same in-memory `Metrics` instance backs both. Beyond plain request/error
-counts, the gateway exports operationally useful signals:
-
-  * `gateway_circuit_breaker_state{name}`   — 0=CLOSED, 1=HALF_OPEN, 2=OPEN
-  * `gateway_retry_attempts_total{op}`      — bumped from tenacity `before_sleep`
-  * `gateway_idempotency_hits_total`        — duplicate-eventId short-circuits
-  * `gateway_outbox_pending`                — pending outbox rows
-  * `gateway_outbox_failed`                 — dead-letter rows (max_attempts hit)
-  * `gateway_request_duration_seconds`      — per-route latency histogram
+Beyond request/error counts and a latency histogram, it exports operational
+signals: circuit-breaker state, retry attempts, idempotency hits, and outbox
+pending/failed gauges.
 """
 from __future__ import annotations
 
@@ -96,7 +89,7 @@ class Metrics:
             registry=self.registry,
         )
 
-    # ── recording helpers ───────────────────────────────────────────────────
+    # Recording helpers
     def record_request(
         self, *, method: str, route: str, status_code: int, duration_s: float,
     ) -> None:
@@ -126,7 +119,7 @@ class Metrics:
     def record_outbox_failed(self, n: int) -> None:
         self._prom_outbox_failed.set(n)
 
-    # ── exposers ────────────────────────────────────────────────────────────
+    # Exposers
     def snapshot(self) -> dict[str, Any]:
         return {
             "request_count": dict(self.request_count),
@@ -156,9 +149,8 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             raise
         finally:
             duration_s = time.monotonic() - start
-            # Use the matched route template (e.g. /accounts/{account_id}/balance)
-            # rather than the raw path, so per-account URLs don't blow up
-            # metric cardinality. Fall back to the raw path for 404s.
+            # Label by route template, not raw path, to bound metric cardinality
+            # (per-account URLs would explode it). Raw path is the 404 fallback.
             route_obj = request.scope.get("route")
             route_path = getattr(route_obj, "path", None) or request.url.path
             self.metrics.record_request(

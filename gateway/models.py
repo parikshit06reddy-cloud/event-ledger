@@ -1,8 +1,7 @@
 """Pydantic v2 request/response schemas for the Event Gateway.
 
-Money is `decimal.Decimal` end-to-end. JSON-serialized as a string so
-parsers that decode numbers as IEEE 754 cannot silently corrupt the value.
-This is the standard approach in fintech APIs (Stripe, AWS billing, etc.).
+Money is `decimal.Decimal`, serialized as a JSON string so IEEE-754 parsers
+can't silently corrupt it. This is the common approach for money APIs.
 """
 from __future__ import annotations
 
@@ -16,8 +15,7 @@ VALID_EVENT_TYPES: frozenset[str] = frozenset({"CREDIT", "DEBIT"})
 
 
 class EventCreate(BaseModel):
-    # `extra="ignore"` keeps the API tolerant to unknown fields from upstream
-    # batch producers; we validate the fields we care about explicitly below.
+    # extra="ignore": tolerate unknown fields from upstream batch producers.
     model_config = ConfigDict(extra="ignore")
 
     eventId: str = Field(..., min_length=1)
@@ -31,7 +29,6 @@ class EventCreate(BaseModel):
     @field_validator("type")
     @classmethod
     def _validate_type(cls, v: str) -> str:
-        # Message matches the spec verbatim so clients see a stable contract.
         if v not in VALID_EVENT_TYPES:
             raise ValueError("type must be CREDIT or DEBIT")
         return v
@@ -39,9 +36,8 @@ class EventCreate(BaseModel):
     @field_validator("amount", mode="before")
     @classmethod
     def _coerce_amount(cls, v: Any) -> Decimal:
-        # Route JSON-floats through str() so the binary-float repr (e.g.
-        # 0.1 → 0.10000000000000000555) cannot sneak into the Decimal.
-        # Explicitly reject NaN / Inf — some non-strict parsers emit them.
+        # Route JSON floats through str() so binary-float artifacts can't enter
+        # the Decimal; reject NaN/Inf, which some non-strict parsers emit.
         try:
             d = Decimal(str(v)) if isinstance(v, float) else Decimal(v)
         except (InvalidOperation, ValueError, TypeError):

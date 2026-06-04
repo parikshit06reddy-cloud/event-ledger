@@ -1,7 +1,7 @@
 """RateLimiter bounded-memory guarantees.
 
 Validates that the in-memory token-bucket map does NOT grow unboundedly under
-high client cardinality — required for any service behind a public load
+high client cardinality, required for any service behind a public load
 balancer.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ async def test_idle_ttl_evicts_old_buckets():
     limiter = RateLimiter(
         requests_per_minute=60,
         max_buckets=1000,
-        idle_ttl_seconds=0.05,  # 50ms — fast enough for a test
+        idle_ttl_seconds=0.05,  # 50ms, fast enough for a test
     )
     # Seed buckets for 5 distinct IPs.
     for i in range(5):

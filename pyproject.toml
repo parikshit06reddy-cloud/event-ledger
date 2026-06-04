@@ -12,7 +12,7 @@ requires-python = ">=3.11"
 asyncio_mode = "strict"
 testpaths = ["tests"]
 filterwarnings = [
-    # pytest-asyncio uses deprecated asyncio APIs on Python 3.14 — framework
+    # pytest-asyncio uses deprecated asyncio APIs on Python 3.14: framework
     # noise, not our code. Silence to keep CI output readable.
     "ignore:'asyncio.get_event_loop_policy' is deprecated:DeprecationWarning",
     "ignore:'asyncio.set_event_loop_policy' is deprecated:DeprecationWarning",
@@ -28,17 +28,17 @@ line-length = 100
 extend-exclude = [".venv", ".pytest_cache", "*.egg-info"]
 
 [tool.ruff.lint]
-# Conservative ruleset — catches real issues without bikeshedding on style.
+# Conservative ruleset: catches real issues without bikeshedding on style.
 # E/W: pycodestyle, F: pyflakes (unused imports/vars), I: isort,
 # B: bugbear (likely bugs), UP: pyupgrade, SIM: simplifications,
 # RET: return statement issues, RUF: ruff-specific rules.
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RET", "RUF"]
 ignore = [
     "E501",   # Line length handled by formatter; not every URL/string needs to wrap.
-    "B008",   # FastAPI uses Query(...) / Depends(...) as defaults — intentional.
+    "B008",   # FastAPI uses Query(...) / Depends(...) as defaults; intentional.
     "B904",   # `raise ... from ...` not always meaningful for validators.
     "SIM117", # Combining nested `with` statements hurts readability sometimes.
-    "UP045",  # `X | None` vs `Optional[X]` — Optional reads cleaner for new contributors.
+    "UP045",  # `X | None` vs `Optional[X]`; Optional reads cleaner for new contributors.
     "UP007",  # Same reasoning for `X | Y` unions.
 ]
 

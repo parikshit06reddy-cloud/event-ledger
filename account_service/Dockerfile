@@ -1,4 +1,4 @@
-# Same multi-stage layout as the gateway image — separate image is intentional
+# Same multi-stage layout as the gateway image. A separate image is intentional
 # so each service can be deployed and scaled independently.
 FROM python:3.11-slim AS builder
 WORKDIR /build

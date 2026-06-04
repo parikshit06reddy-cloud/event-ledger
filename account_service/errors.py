@@ -1,14 +1,11 @@
-"""Standard error envelope and FastAPI exception handlers (account service).
+"""Standard error envelope + FastAPI exception handlers (account service).
 
-Identical shape to the gateway:
+Every non-2xx response shares one shape, so clients have a single error path:
 
-    {
-      "error":   {"code": "...", "message": "...", "details": {...}},
-      "traceId": "..."
-    }
+    {"error": {"code": "...", "message": "...", "details": {...}}, "traceId": "..."}
 
-Intentionally duplicated from the gateway module so the two services have
-no shared Python imports (REQUIREMENT 5: service separation).
+Duplicated (not imported) from the gateway so the two services share no Python
+code and stay independently deployable.
 """
 from __future__ import annotations
 
@@ -61,7 +58,6 @@ def install_exception_handlers(app: FastAPI) -> None:
             }
             for err in exc.errors()
         ]
-        # HTTP 400 per the spec (FastAPI defaults to 422; we override for compliance).
         return build_error(
             status_code=400,
             code=ErrorCode.VALIDATION_ERROR,

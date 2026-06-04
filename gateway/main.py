@@ -1,12 +1,10 @@
 """Event Gateway FastAPI application.
 
 `create_app(settings)` is a factory so tests can build isolated instances with
-their own temp SQLite paths. The module-level `app` is what `uvicorn` imports.
-
-This file is intentionally the only place that knows about every collaborator
-(database, account client, breaker, outbox worker, rate limiter, metrics,
-tracing). Each collaborator owns its own concern; tests reach in via
-`app.state` to introspect or replace them.
+their own temp SQLite paths; the module-level `app` is what `uvicorn` imports.
+This is the single wiring point for every collaborator (db, account client,
+breaker, outbox, rate limiter, metrics, tracing), exposed on `app.state` so
+tests can introspect or replace them.
 """
 from __future__ import annotations
 
@@ -45,11 +43,7 @@ from gateway.rate_limit import RateLimiter, RateLimitMiddleware
 
 
 class Settings(BaseSettings):
-    """Configuration loaded from environment variables.
-
-    Env-prefix is empty so docker-compose env keys map 1:1 to field names
-    (`DATABASE_PATH`, `ACCOUNT_SERVICE_URL`, etc.).
-    """
+    """Env-driven config; empty prefix maps docker-compose keys 1:1 to fields."""
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -79,7 +73,7 @@ class Settings(BaseSettings):
 def create_app(settings: Optional[Settings] = None) -> FastAPI:
     settings = settings or Settings()
 
-    # ── Observability boot: logging → tracing → app → instrumentation ──────
+    # Observability boot: logging, tracing, app, instrumentation.
     configure_logging(settings.service_name)
     configure_tracing(
         settings.service_name,
@@ -87,7 +81,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     )
     log = structlog.get_logger()
 
-    # ── Collaborators ──────────────────────────────────────────────────────
+    # Collaborators
     db = Database(settings.database_path)
     metrics = Metrics()
 
@@ -127,7 +121,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         else None
     )
 
-    # ── Lifespan ───────────────────────────────────────────────────────────
+    # Lifespan
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await db.init()
@@ -167,7 +161,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     # Exception handlers convert FastAPI/Pydantic errors into our standard envelope.
     install_exception_handlers(app)
 
-    # ── State (test introspection / injection) ─────────────────────────────
+    # State exposed for test introspection / injection.
     app.state.db = db
     app.state.account_client = account_client
     app.state.breaker = breaker
@@ -198,7 +192,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             },
         )
 
-    # ── Routes ─────────────────────────────────────────────────────────────
+    # Routes
     @app.post("/events", status_code=status.HTTP_201_CREATED)
     async def post_event(event: EventCreate, request: Request) -> Any:
         trace_id: str = request.state.trace_id
@@ -211,13 +205,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             bound.info("duplicate_event_received")
             return JSONResponse(status_code=status.HTTP_200_OK, content=existing)
 
-        # `mode="json"` serializes Decimal → string so the downstream sees the
-        # exact wire format documented in models.py.
+        # mode="json" serializes Decimal to a string (the documented wire format).
         payload = event.model_dump(mode="json")
 
-        # Call the downstream BEFORE persisting locally so a 503 from the
-        # Account Service leaves the gateway DB clean — the client can safely
-        # resubmit the same eventId.
+        # Call downstream BEFORE persisting locally so a failure leaves the
+        # gateway DB clean and the client can safely resubmit the same eventId.
         try:
             await account_client.apply_transaction(event.accountId, payload, trace_id)
         except (
@@ -252,7 +244,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.get("/events/{event_id}")
     async def get_event(event_id: str) -> dict[str, Any]:
-        # Reads are gateway-local only — they MUST work even when the Account
+        # Reads are gateway-local only; they must work even when the Account
         # Service is unavailable.
         event = await db.get_event(event_id)
         if not event:
@@ -269,8 +261,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     async def get_balance(account_id: str, request: Request) -> Any:
         """Public balance proxy through the gateway's resilience stack.
 
-        Per REQUIREMENT 9: balance queries return a clear error when the
-        Account Service is unreachable (rather than hanging or 500).
+        Returns a clear 503 when the Account Service is unreachable, rather than
+        hanging or surfacing a 500.
         """
         trace_id: str = request.state.trace_id
         try:

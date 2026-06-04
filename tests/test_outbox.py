@@ -1,7 +1,7 @@
 """Outbox / async-fallback pattern.
 
 With `outbox_fallback_enabled=True`:
-  - POST /events when downstream is broken → 202 Accepted (not 503), event is
+  - POST /events when downstream is broken returns 202 Accepted (not 503), event is
     persisted to gateway DB + outbox.
   - A background worker drains the outbox once the downstream recovers.
 """
@@ -54,7 +54,7 @@ async def test_outbox_queues_when_downstream_fails(gateway_with_outbox):
 async def test_outbox_replays_when_downstream_recovers(gateway_with_outbox):
     client, account_app, app = gateway_with_outbox
 
-    # Phase 1: break the downstream and POST → 202.
+    # Phase 1: break the downstream and POST, expecting 202.
     ac = app.state.account_client
     old_client = ac._client
     await old_client.aclose()

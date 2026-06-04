@@ -1,4 +1,4 @@
-"""Prometheus exposition format — presence + numeric correctness.
+"""Prometheus exposition format: presence + numeric correctness.
 
 These tests parse the text-exposition body and assert exact numeric values
 where it matters. A substring-presence check would pass on any static page;
@@ -74,7 +74,7 @@ async def test_prometheus_endpoint_exposes_core_metrics(gateway_client, gateway_
 async def test_breaker_state_gauge_transitions(gateway_with_failing_downstream):
     """After tripping the breaker, the gauge MUST read OPEN (2.0)."""
     client, _failing, _app = gateway_with_failing_downstream
-    # 3 POSTs each fail their retries → breaker opens.
+    # 3 POSTs each fail their retries, so the breaker opens.
     for i in range(3):
         await client.post("/events", json={**EVENT, "eventId": f"evt-cb-{i}"})
 

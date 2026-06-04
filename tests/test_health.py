@@ -1,4 +1,4 @@
-"""Health endpoints — exact shape, healthy=200, degraded=503."""
+"""Health endpoints: exact shape, healthy=200, degraded=503."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -35,7 +35,7 @@ async def test_account_service_health_healthy(account_client):
 async def test_gateway_health_degraded_returns_503(gateway_client, gateway_app, monkeypatch):
     """When the DB check fails, /health MUST return HTTP 503 so Docker / k8s
     probes detect the failure. The response body carries a redacted "error"
-    string — the raw driver exception is logged internally only."""
+    string; the raw driver exception is logged internally only."""
 
     async def broken_check() -> str:
         return "error"
@@ -45,7 +45,7 @@ async def test_gateway_health_degraded_returns_503(gateway_client, gateway_app, 
     assert resp.status_code == 503
     body = resp.json()
     assert body["status"] == "degraded"
-    # Generic "error" — no driver internals leaked to the client.
+    # Generic "error": no driver internals leaked to the client.
     assert body["checks"]["database"] == "error"
 
 

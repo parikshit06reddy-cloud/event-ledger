@@ -1,17 +1,10 @@
 """Account Service FastAPI application.
 
-Idempotent on every write: a duplicate `eventId` returns the original
-transaction record with HTTP 200, so gateway retries (tenacity) cannot
-double-apply a debit.
-
-Money is `decimal.Decimal` end-to-end. Balance is MATERIALIZED in an
-`accounts` row and updated atomically inside the same SQLite transaction
-as the matching `INSERT INTO transactions` — `compute_balance` reads are
-O(1). See `database.py` for the locking design.
-
-Observability mirrors the gateway: structured JSON logs, OpenTelemetry
-with W3C traceparent propagation, /health that flips to 503 on DB failure,
-and dual `/metrics` (JSON) + `/prometheus` (text) exposers.
+Idempotent on every write: a duplicate `eventId` returns the original record
+with HTTP 200, so gateway retries can't double-apply a debit. Money is
+`decimal.Decimal`; balance is materialized in an `accounts` row updated
+atomically with each insert (O(1) reads; see `database.py` for the locking).
+Observability mirrors the gateway (JSON logs, OTel, /health, /metrics).
 """
 from __future__ import annotations
 
@@ -88,9 +81,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         bound = log.bind(event_id=tx.eventId, account_id=account_id)
 
         if tx.accountId != account_id:
-            # URL is the source of truth. Refuse a mismatched body to prevent
-            # the caller from accidentally routing a transaction to the wrong
-            # account. 400 for client-input errors per the spec.
+            # URL is the source of truth; reject a mismatched body so a caller
+            # can't misroute a transaction to the wrong account.
             return build_error(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 code=ErrorCode.ACCOUNT_ID_MISMATCH,
@@ -119,7 +111,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.get("/accounts/{account_id}/balance")
     async def get_balance(account_id: str) -> dict[str, Any]:
-        # O(1) — reads the materialized balance row directly.
+        # O(1) read of the materialized balance row.
         balance = await db.compute_balance(account_id)
         return {"accountId": account_id, "balance": format(balance, "f")}
 

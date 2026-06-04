@@ -32,7 +32,7 @@ GATEWAY_BASE = "http://gateway.test"
 ACCOUNT_BASE = "http://account.test"
 
 
-# Reasonable defaults shared by most fixtures — overridden where tests need
+# Reasonable defaults shared by most fixtures; overridden where tests need
 # tighter thresholds (e.g. rate-limit test sets rate_limit_per_minute very low).
 def _gateway_settings(tmp_path, **overrides) -> GatewaySettings:
     base = dict(
@@ -44,7 +44,7 @@ def _gateway_settings(tmp_path, **overrides) -> GatewaySettings:
         http_timeout_seconds=2.0,
         # High enough that normal tests don't trip; a dedicated test overrides this.
         rate_limit_per_minute=1000,
-        # Outbox OFF by default → POST returns 503 on downstream failure (matches spec).
+        # Outbox OFF by default, so POST returns 503 on downstream failure.
         outbox_fallback_enabled=False,
     )
     base.update(overrides)
@@ -52,7 +52,7 @@ def _gateway_settings(tmp_path, **overrides) -> GatewaySettings:
 
 
 def _reset_breaker(breaker: CircuitBreaker) -> None:
-    """Fixture isolation — uses the public `reset()` method."""
+    """Fixture isolation; uses the public `reset()` method."""
     breaker.reset()
 
 
@@ -75,7 +75,7 @@ class RecordingTransport(httpx.AsyncBaseTransport):
 
 
 class FailingTransport(httpx.AsyncBaseTransport):
-    """Always raises httpx.ConnectError — simulates Account Service being down."""
+    """Always raises httpx.ConnectError to simulate the Account Service being down."""
 
     def __init__(self) -> None:
         self.calls = 0
@@ -89,7 +89,7 @@ class SlowTransport(httpx.AsyncBaseTransport):
     """Simulates a downstream that opens the connection but never responds.
 
     Custom transports don't get free timeout enforcement from httpx, so we
-    explicitly raise `ReadTimeout` after a delay — the exact behavior httpx
+    explicitly raise `ReadTimeout` after a delay, the exact behavior httpx
     would surface against a real hung server.
     """
 
@@ -118,7 +118,7 @@ class FixedStatusTransport(httpx.AsyncBaseTransport):
         return httpx.Response(self.status_code, content=self.body, request=request)
 
 
-# ── Account-service-only fixtures ───────────────────────────────────────────
+# Account-service-only fixtures
 @pytest_asyncio.fixture
 async def account_app(tmp_path):
     settings = AccountSettings(
@@ -137,7 +137,7 @@ async def account_client(account_app) -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
-# ── Gateway fixtures (link to account_app via ASGITransport) ────────────────
+# Gateway fixtures (link to account_app via ASGITransport)
 @pytest_asyncio.fixture
 async def gateway_app(tmp_path, account_app):
     app = create_gateway_app(_gateway_settings(tmp_path))
@@ -193,7 +193,7 @@ async def gateway_with_failing_downstream(tmp_path):
 
 @pytest_asyncio.fixture
 async def gateway_with_slow_downstream(tmp_path):
-    """Gateway whose downstream hangs — exercises the per-attempt httpx timeout."""
+    """Gateway whose downstream hangs; exercises the per-attempt httpx timeout."""
     app = create_gateway_app(
         _gateway_settings(tmp_path, http_timeout_seconds=0.5)
     )
@@ -201,7 +201,7 @@ async def gateway_with_slow_downstream(tmp_path):
         ac: AccountClient = app.state.account_client
         await ac.shutdown()
         slow = SlowTransport()
-        # Note: we still set client.timeout — but the per-call timeout in
+        # Note: we still set client.timeout, but the per-call timeout in
         # account_client.py is what actually fires.
         ac.set_client(httpx.AsyncClient(transport=slow, base_url=ACCOUNT_BASE, timeout=0.5))
         _reset_breaker(ac.breaker)
@@ -213,7 +213,7 @@ async def gateway_with_slow_downstream(tmp_path):
 
 @pytest_asyncio.fixture
 async def gateway_with_4xx_downstream(tmp_path):
-    """Gateway whose downstream always returns 422 — tests the no-retry guarantee."""
+    """Gateway whose downstream always returns 422; tests the no-retry guarantee."""
     app = create_gateway_app(_gateway_settings(tmp_path))
     async with LifespanManager(app):
         ac: AccountClient = app.state.account_client
@@ -258,7 +258,7 @@ async def gateway_with_outbox(tmp_path, account_app):
 
 @pytest_asyncio.fixture
 async def rate_limited_gateway(tmp_path, account_app):
-    """Gateway with a *very* tight rate limit — used by test_rate_limit.py."""
+    """Gateway with a *very* tight rate limit, used by test_rate_limit.py."""
     app = create_gateway_app(
         _gateway_settings(tmp_path, rate_limit_per_minute=2)
     )

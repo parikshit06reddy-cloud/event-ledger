@@ -1,15 +1,10 @@
-"""Metrics for the Account Service.
+"""Metrics for the Account Service, one `Metrics` instance behind two exposers.
 
-Exposed in two formats — the same in-memory `Metrics` instance backs both:
+  * `GET /metrics`    : JSON snapshot (`request_count`, `error_count`).
+  * `GET /prometheus` : exposition format: request count, latency histogram,
+                        idempotency hits.
 
-  * `GET /metrics`     — JSON snapshot (`request_count`, `error_count`).
-  * `GET /prometheus`  — text exposition format with:
-      account_requests_total{method, route, status_class}
-      account_request_duration_seconds{method, route}    (histogram)
-      account_idempotency_hits_total
-
-Intentionally duplicated structure (not imported from the gateway) so the
-two services remain independently deployable.
+Duplicated (not imported) from the gateway so the services stay independent.
 """
 from __future__ import annotations
 

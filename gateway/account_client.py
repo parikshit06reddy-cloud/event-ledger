@@ -1,10 +1,9 @@
-"""HTTP client for the Account Service with Timeout + Retry + Circuit Breaker.
+"""HTTP client for the Account Service: Timeout + Retry + Circuit Breaker.
 
-Resilience layering (outermost first): CircuitBreaker -> tenacity retry
-(3 attempts, exponential jitter, transport failures only) -> per-attempt
-HTTP timeout. The breaker short-circuits an OPEN dependency before tenacity
-burns retry budget; 4xx responses raise `AccountServiceError` and bypass the
-retry predicate to prevent bad-input amplification.
+Layered outermost-first: CircuitBreaker -> tenacity retry (3 attempts, jitter,
+transport failures only) -> per-attempt HTTP timeout. The breaker short-circuits
+an OPEN dependency before retries burn budget; HTTP 4xx raises
+`AccountServiceError` and skips retries so bad input fails fast.
 """
 from __future__ import annotations
 
@@ -96,8 +95,7 @@ class CircuitBreaker:
     async def call(self, fn: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any) -> Any:
         async with self._lock:
             if self.state == CircuitState.OPEN:
-                # `assert` evaporates under -O; raise explicitly so the invariant
-                # is enforced in every runtime configuration.
+                # Raise (not assert, which evaporates under -O) to enforce the invariant.
                 if self._opened_at is None:
                     raise RuntimeError(
                         "CircuitBreaker invariant violated: state=OPEN but opened_at is None",
@@ -158,12 +156,8 @@ class CircuitBreaker:
 
 @dataclass(frozen=True)
 class _Operation:
-    """A named async operation passed through the resilience stack.
-
-    Bundling the operation name with the callable lets the retry/observability
-    layers tag metrics and structured logs correctly without threading the name
-    through every level as a positional argument.
-    """
+    """Name + callable bundled together so retry/observability layers can tag
+    metrics and logs without threading the name through every call level."""
     name: str
     run: Callable[[], Awaitable[Any]]
 
@@ -203,7 +197,7 @@ class AccountClient:
         """Inject a pre-built httpx client (used by tests to wire ASGITransport)."""
         self._client = client
 
-    # ── Public operations ────────────────────────────────────────────────────
+    # Public operations
     async def apply_transaction(
         self, account_id: str, payload: dict[str, Any], trace_id: str,
     ) -> dict[str, Any]:
@@ -220,7 +214,7 @@ class AccountClient:
         )
         return await self.breaker.call(self._run_with_retries, op)
 
-    # ── Internals ────────────────────────────────────────────────────────────
+    # Internals
     async def _run_with_retries(self, op: _Operation) -> Any:
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(3),
@@ -251,13 +245,9 @@ class AccountClient:
         )
 
     def _outbound_headers(self, trace_id: str) -> dict[str, str]:
-        """Build headers for an outbound call.
-
-        Always carries `X-Trace-ID` (legacy correlation contract). When an
-        OpenTelemetry span is active, `opentelemetry.propagate.inject` adds W3C
-        `traceparent` (and `tracestate` if configured) — explicit injection
-        bypasses Starlette's BaseHTTPMiddleware which can drop context across
-        sub-tasks.
+        """Outbound headers: always the legacy `X-Trace-ID`, plus W3C
+        `traceparent` via explicit `inject` (bypasses Starlette's
+        BaseHTTPMiddleware, which can drop context across sub-tasks).
         """
         headers: dict[str, str] = {"X-Trace-ID": trace_id}
         inject(headers)

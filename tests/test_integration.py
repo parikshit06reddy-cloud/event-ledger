@@ -1,4 +1,4 @@
-"""End-to-end: Gateway → Account Service over real HTTP semantics (ASGI).
+"""End-to-end: Gateway to Account Service over real HTTP semantics (ASGI).
 
 Covers the canonical happy-path AND verifies that the gateway's proxied
 balance endpoint returns the same number the account-service computes.
@@ -31,7 +31,7 @@ DEBIT = {
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_credit_then_debit_full_flow(gateway_client, account_client):
-    # Step 1: submit CREDIT 100 to the gateway → propagates to account-service.
+    # Step 1: submit CREDIT 100 to the gateway; it propagates to account-service.
     r1 = await gateway_client.post("/events", json=CREDIT)
     assert r1.status_code == 201
     assert r1.json()["amount"] == "100.0"
@@ -41,12 +41,12 @@ async def test_credit_then_debit_full_flow(gateway_client, account_client):
     assert r2.status_code == 201
     assert r2.json()["amount"] == "30.0"
 
-    # Step 3a: balance via account-service directly — Decimal subtraction is exact.
+    # Step 3a: balance via account-service directly; Decimal subtraction is exact.
     bal_direct = await account_client.get("/accounts/acct-int/balance")
     assert bal_direct.status_code == 200
     assert bal_direct.json() == {"accountId": "acct-int", "balance": "70.0"}
 
-    # Step 3b: balance via gateway proxy — same answer, with the resilience stack
+    # Step 3b: balance via gateway proxy; same answer, with the resilience stack
     # in the path (timeout + retry + breaker).
     bal_proxy = await gateway_client.get("/accounts/acct-int/balance")
     assert bal_proxy.status_code == 200
@@ -96,5 +96,5 @@ async def test_decimal_precision_survives_full_round_trip(gateway_client, accoun
     body = bal.json()
     # Exact equality on the wire as a string.
     assert body["balance"] == "0.30"
-    # And as a Decimal — no float artifacts.
+    # And as a Decimal: no float artifacts.
     assert Decimal(body["balance"]) == Decimal("0.30")

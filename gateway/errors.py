@@ -1,19 +1,11 @@
-"""Standard error envelope and FastAPI exception handlers.
+"""Standard error envelope + FastAPI exception handlers.
 
-Every non-2xx response (4xx / 5xx) returned by the gateway shares this shape:
+Every non-2xx response shares one shape so clients have a single error path:
 
-    {
-      "error": {
-        "code":    "STABLE_MACHINE_CODE",
-        "message": "Human readable description.",
-        "details": { ... optional structured context ... }
-      },
-      "traceId": "<X-Trace-ID from the request>"
-    }
+    {"error": {"code": "...", "message": "...", "details": {...}}, "traceId": "..."}
 
-Clients can rely on `error.code` for branching, `error.message` for display,
-`error.details` for field-level information (validation errors etc.), and
-`traceId` for support tickets.
+Clients branch on `error.code`, display `error.message`, read field-level
+context from `error.details`, and quote `traceId` in support tickets.
 """
 from __future__ import annotations
 
@@ -60,8 +52,8 @@ class ErrorCode:
 
 
 def install_exception_handlers(app: FastAPI) -> None:
-    """Register handlers so HTTPExceptions, validation errors, and uncaught
-    exceptions all surface using the standard envelope."""
+    """Surface HTTPExceptions, validation errors, and uncaught exceptions
+    through the standard envelope."""
 
     @app.exception_handler(RequestValidationError)
     async def _validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -73,9 +65,6 @@ def install_exception_handlers(app: FastAPI) -> None:
             }
             for err in exc.errors()
         ]
-        # HTTP 400 per the assessment spec — the request body is syntactically
-        # well-formed JSON but fails our domain validation. (FastAPI's default
-        # is 422; we override it for spec compliance.)
         return build_error(
             status_code=400,
             code=ErrorCode.VALIDATION_ERROR,
@@ -98,8 +87,7 @@ def install_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-        # Log the full stack trace internally; clients see only the standard
-        # envelope with a generic code + the trace id so they can file tickets.
+        # Log the stack trace internally; clients see only a generic code + trace id.
         logger.exception("unhandled_exception", path=request.url.path, error=str(exc))
         return build_error(
             status_code=500,

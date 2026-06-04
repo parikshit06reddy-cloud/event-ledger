@@ -9,7 +9,7 @@ services:
     environment:
       SERVICE_NAME: account-service
       DATABASE_PATH: /data/account.db
-      # OTel exporter — empty means "spans created but never shipped".
+      # OTel exporter: empty means "spans created but never shipped".
       # Set to the Jaeger profile below to see traces in the UI at :16686.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     volumes:
@@ -53,14 +53,14 @@ services:
 
   # Optional: distributed-trace visualization. Enable with
   #   OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile tracing up
-  # Then open http://localhost:16686 to see the gateway→account-service spans.
+  # Then open http://localhost:16686 to see the gateway-to-account-service spans.
   jaeger:
     image: jaegertracing/all-in-one:1.62.0
     container_name: jaeger
     profiles: ["tracing"]
     ports:
       - "16686:16686"  # Jaeger UI
-      - "4318:4318"    # OTLP/HTTP receiver — what our services export to
+      - "4318:4318"    # OTLP/HTTP receiver that our services export to
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
 

@@ -124,5 +124,5 @@ async def test_circuit_recovers_to_half_open_then_closed(
             "/events", json={**EVENT, "eventId": "evt-recovery-1"},
         )
         assert resp.status_code in (200, 201)
-        # HALF_OPEN probe succeeded → breaker closes.
+        # HALF_OPEN probe succeeded, so the breaker closes.
         assert breaker.state == CircuitState.CLOSED

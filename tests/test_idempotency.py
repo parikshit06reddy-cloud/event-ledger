@@ -1,4 +1,4 @@
-"""Duplicate eventId → 200 + original body, no DB row added, no balance change."""
+"""Duplicate eventId returns 200 + original body, no new DB row, no balance change."""
 from __future__ import annotations
 
 import asyncio
@@ -22,7 +22,7 @@ async def test_duplicate_event_returns_200(gateway_client, gateway_app, account_
     assert first.status_code == 201
 
     second = await gateway_client.post("/events", json=EVENT)
-    # Spec is explicit: not 201, not 409 — exactly 200 with the original body.
+    # Not 201, not 409: exactly 200 with the original body.
     assert second.status_code == 200
     assert second.json()["eventId"] == "evt-dup-1"
 
@@ -57,7 +57,7 @@ async def test_duplicate_increments_idempotency_metric(gateway_client, gateway_a
     await gateway_client.post("/events", json={**EVENT, "eventId": "evt-metric-1"})
     # Second call IS a duplicate.
     await gateway_client.post("/events", json={**EVENT, "eventId": "evt-metric-1"})
-    # Inspect the Prometheus exposition output — the counter should be at 1.
+    # Inspect the Prometheus exposition output: the counter should be at 1.
     resp = await gateway_client.get("/prometheus")
     assert resp.status_code == 200
     assert b"gateway_idempotency_hits_total" in resp.content
@@ -75,7 +75,7 @@ async def test_concurrent_duplicate_submissions_safe(gateway_client, gateway_app
         gateway_client.post("/events", json=event),
         gateway_client.post("/events", json=event),
     )
-    # Either (201 + 200) or (200 + 201) in arbitrary order — both must succeed.
+    # Either (201 + 200) or (200 + 201) in arbitrary order; both must succeed.
     statuses = sorted([r1.status_code, r2.status_code])
     assert statuses == [200, 201], f"got {statuses}"
     # Both responses carry the same canonical eventId.

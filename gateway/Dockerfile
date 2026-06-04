@@ -15,7 +15,7 @@ COPY --from=builder /root/.local /root/.local
 COPY . /app/gateway/
 RUN mkdir -p /data
 EXPOSE 8000
-# Docker-native healthcheck hits the same /health endpoint the spec defines.
+# Docker-native healthcheck hits the /health endpoint.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD python -c "import httpx,sys; sys.exit(0 if httpx.get('http://localhost:8000/health',timeout=2).status_code==200 else 1)"
 CMD ["uvicorn", "gateway.main:app", "--host", "0.0.0.0", "--port", "8000"]

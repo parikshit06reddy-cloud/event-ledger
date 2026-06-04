@@ -2,7 +2,7 @@
 
 The Account Service maintains a materialized `accounts.balance` for O(1)
 reads. `Database.recompute_balance(account_id)` rebuilds that value from the
-underlying `transactions` log — the safety net against incremental-update
+underlying `transactions` log, the safety net against incremental-update
 drift. This test asserts the two values agree after a non-trivial number of
 out-of-order inserts.
 """
