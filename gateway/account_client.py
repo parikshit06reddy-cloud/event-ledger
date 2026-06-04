@@ -1,20 +1,10 @@
 """HTTP client for the Account Service with Timeout + Retry + Circuit Breaker.
 
-Layering (outermost → innermost):
-
-    CircuitBreaker.call
-        └── tenacity AsyncRetrying (3 attempts, exponential jitter,
-                                    retry only on TimeoutException / ConnectError)
-                └── httpx.AsyncClient.request (per-attempt timeout)
-
-Rationale for the order:
-  * The breaker must short-circuit BEFORE tenacity runs, otherwise a downed
-    dependency still consumes retry budget on every request.
-  * The timeout must be INSIDE the retry loop, so each attempt gets its own
-    budget (not the whole pipeline).
-  * `retry_if_exception_type` is strictly `(TimeoutException, ConnectError)`
-    — 4xx responses bubble up immediately as `AccountServiceError`, never
-    consuming retry budget. This is the canonical anti-amplification rule.
+Resilience layering (outermost first): CircuitBreaker -> tenacity retry
+(3 attempts, exponential jitter, transport failures only) -> per-attempt
+HTTP timeout. The breaker short-circuits an OPEN dependency before tenacity
+burns retry budget; 4xx responses raise `AccountServiceError` and bypass the
+retry predicate to prevent bad-input amplification.
 """
 from __future__ import annotations
 
