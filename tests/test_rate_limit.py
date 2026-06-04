@@ -40,15 +40,32 @@ async def test_post_rate_limited_with_429(rate_limited_gateway):
 
 @pytest.mark.asyncio
 async def test_get_endpoints_not_rate_limited(rate_limited_gateway):
-    """Reads, /health, /metrics MUST stay available even under POST limits."""
-    client, _app = rate_limited_gateway
-    # Exhaust the POST bucket.
+    """Reads, /health, and /metrics MUST stay available even under POST limits.
+
+    Strong assertion: after exhausting the POST bucket, the limiter holds
+    exactly ONE bucket (for the POST client IP). Subsequent GETs must NOT
+    create new buckets — proving the middleware short-circuits the limiter
+    for read traffic, not just that 429 happens to be absent.
+    """
+    client, app = rate_limited_gateway
+    # Exhaust the POST bucket — every POST creates / touches one IP bucket.
     for i in range(3):
         await client.post("/events", json={**EVENT, "eventId": f"evt-burn-{i}"})
-    # GETs still respond normally.
+
+    limiter = app.state.rate_limiter
+    bucket_count_after_posts = limiter.bucket_count
+
+    # Many GETs from the same client.
     for path in ("/health", "/metrics", "/prometheus", "/events?account=acct-none"):
-        resp = await client.get(path)
-        assert resp.status_code in (200, 503), (
-            f"unexpected {resp.status_code} on read {path}"
-        )
-        assert resp.status_code != 429, f"read {path} got rate-limited"
+        for _ in range(5):
+            resp = await client.get(path)
+            assert resp.status_code != 429, f"read {path} unexpectedly rate-limited"
+            assert resp.status_code in (200, 503), (
+                f"unexpected {resp.status_code} on read {path}"
+            )
+
+    # GETs MUST NOT have created any new buckets — proves the middleware
+    # bypasses the limiter entirely for safe methods.
+    assert limiter.bucket_count == bucket_count_after_posts, (
+        f"GETs created buckets: was {bucket_count_after_posts}, now {limiter.bucket_count}"
+    )

@@ -45,9 +45,10 @@ async def test_duplicate_returns_original_body(gateway_client):
 
     second = await gateway_client.post("/events", json=EVENT)
     assert second.status_code == 200
-    assert second.json()["eventId"] == original["eventId"]
-    assert second.json()["amount"] == original["amount"]
-    assert second.json()["type"] == original["type"]
+    # Full-body equality: every field of the duplicate response must match
+    # the originally-stored event verbatim. Any drift (e.g. metadata
+    # serialization differences, additional fields) fails this test.
+    assert second.json() == original
 
 
 @pytest.mark.asyncio
