@@ -1,7 +1,7 @@
 """Pydantic v2 schemas for the Account Service.
 
-Money is `decimal.Decimal` end-to-end; serialized as a JSON string. Same
-contract as the Gateway — defense in depth, not duplication.
+Money is `decimal.Decimal` end-to-end and serialized as a JSON string on the
+wire. Same contract as the Event Gateway — defense in depth, not duplication.
 """
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
-
 
 VALID_EVENT_TYPES: frozenset[str] = frozenset({"CREDIT", "DEBIT"})
 
@@ -36,23 +35,17 @@ class TransactionCreate(BaseModel):
     @field_validator("amount", mode="before")
     @classmethod
     def _coerce_amount(cls, v: Any) -> Decimal:
+        # Route JSON-floats through str() so binary-float artefacts never
+        # leak into the Decimal. Reject NaN / Inf explicitly.
         try:
-            if isinstance(v, float):
-                d = Decimal(str(v))
-            else:
-                d = Decimal(v)
+            d = Decimal(str(v)) if isinstance(v, float) else Decimal(v)
         except (InvalidOperation, ValueError, TypeError):
             raise ValueError("amount must be greater than 0")
         if not d.is_finite():
             raise ValueError("amount must be greater than 0")
-        return d
-
-    @field_validator("amount")
-    @classmethod
-    def _validate_amount(cls, v: Decimal) -> Decimal:
-        if v <= 0:
+        if d <= 0:
             raise ValueError("amount must be greater than 0")
-        return v
+        return d
 
     @field_validator("eventTimestamp")
     @classmethod
@@ -65,14 +58,4 @@ class TransactionCreate(BaseModel):
 
     @field_serializer("amount")
     def _serialize_amount(self, v: Decimal) -> str:
-        return format(v, "f")
-
-
-class BalanceResponse(BaseModel):
-    accountId: str
-    balance: Decimal
-    currency: Optional[str] = None
-
-    @field_serializer("balance")
-    def _serialize_balance(self, v: Decimal) -> str:
         return format(v, "f")
