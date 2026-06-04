@@ -1,22 +1,19 @@
 """Async SQLite access layer for the Event Gateway.
 
 Design choices:
-  * `event_id` is the PRIMARY KEY of the `events` table — idempotency is
-    enforced by the storage layer; the application-level precheck is an
-    optimization, not the source of truth. Concurrent duplicate inserts are
-    safely caught via `IntegrityError`.
-  * `amount` is stored as TEXT and round-tripped through `decimal.Decimal` —
-    binary floats never touch monetary values.
-  * WAL journal mode allows readers to progress while a single writer commits.
+  * `event_id` PRIMARY KEY makes idempotency a storage-layer guarantee (the
+    app-level precheck is just an optimization); concurrent dupes are caught
+    via `IntegrityError`.
+  * `amount` is TEXT round-tripped through `decimal.Decimal`, so no binary
+    float ever touches money.
+  * WAL lets readers progress while a single writer commits.
 
-The optional `outbox` table backs the async-fallback path: when the Account
-Service is down and `OUTBOX_FALLBACK_ENABLED=true`, the gateway returns 202
-Accepted and a background worker replays pending rows once the breaker
-recovers. Rows that exceed `max_attempts` transition to status='failed'.
+The optional `outbox` table backs the async-fallback path (see outbox.py).
 """
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -33,11 +30,13 @@ CREATE TABLE IF NOT EXISTS events (
     amount          TEXT NOT NULL,
     currency        TEXT NOT NULL,
     event_timestamp TEXT NOT NULL,
+    event_ts_utc    TEXT NOT NULL DEFAULT '',
     metadata        TEXT,
     received_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
+-- Ordering uses the normalized UTC key, never the raw client string.
 CREATE INDEX IF NOT EXISTS idx_events_account_ts
-    ON events(account_id, event_timestamp);
+    ON events(account_id, event_ts_utc);
 
 CREATE TABLE IF NOT EXISTS outbox (
     event_id        TEXT PRIMARY KEY,
@@ -72,20 +71,36 @@ def _amount_to_text(amount: Any) -> str:
     return str(amount)
 
 
+def _ts_sort_key(event_timestamp: str) -> str:
+    """Normalize an ISO-8601 timestamp to a UTC instant for chronological sort.
+
+    Producers may send mixed UTC offsets, so lexical ordering of the raw string
+    is unsafe (e.g. '...+05:00' sorts after an earlier '...Z'). Only the sort key
+    is normalized; the raw value is echoed verbatim. Falls back to the raw
+    string if parsing fails.
+    """
+    try:
+        dt = datetime.fromisoformat(event_timestamp.replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return event_timestamp
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat()
+
+
 class Database:
     def __init__(self, path: str) -> None:
         self.path = path
 
     async def init(self) -> None:
         async with aiosqlite.connect(self.path) as db:
-            # WAL improves concurrent reads while the gateway writes; NORMAL
-            # synchronous mode is the safe default for non-OLTP workloads.
+            # WAL: concurrent reads during writes; NORMAL sync is a safe default.
             await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA synchronous=NORMAL")
             await db.executescript(_SCHEMA_SQL)
             await db.commit()
 
-    # ── events ──────────────────────────────────────────────────────────────
+    # Events
     async def get_event(self, event_id: str) -> Optional[dict[str, Any]]:
         async with aiosqlite.connect(self.path) as db:
             db.row_factory = aiosqlite.Row
@@ -103,8 +118,8 @@ class Database:
                     """
                     INSERT INTO events
                         (event_id, account_id, type, amount, currency,
-                         event_timestamp, metadata)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                         event_timestamp, event_ts_utc, metadata)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         event["eventId"],
@@ -113,6 +128,7 @@ class Database:
                         _amount_to_text(event["amount"]),
                         event["currency"],
                         event["eventTimestamp"],
+                        _ts_sort_key(event["eventTimestamp"]),
                         json.dumps(event["metadata"])
                         if event.get("metadata") is not None
                         else None,
@@ -127,9 +143,10 @@ class Database:
         async with aiosqlite.connect(self.path) as db:
             db.row_factory = aiosqlite.Row
             cur = await db.execute(
-                # Order by event_timestamp so out-of-order arrivals surface in
-                # true chronological order — never by insertion time.
-                "SELECT * FROM events WHERE account_id = ? ORDER BY event_timestamp ASC",
+                # Order by the normalized UTC key so out-of-order arrivals
+                # surface chronologically, not by insertion time or by the raw
+                # (possibly mixed-offset) client string.
+                "SELECT * FROM events WHERE account_id = ? ORDER BY event_ts_utc ASC",
                 (account_id,),
             )
             rows = await cur.fetchall()
@@ -141,7 +158,7 @@ class Database:
             row = await cur.fetchone()
             return int(row[0]) if row else 0
 
-    # ── outbox (async fallback) ─────────────────────────────────────────────
+    # Outbox (async fallback)
     async def enqueue_outbox(self, event_id: str, payload: dict[str, Any]) -> bool:
         """Idempotent enqueue. Returns False if already present (any status)."""
         async with aiosqlite.connect(self.path) as db:
@@ -223,14 +240,14 @@ class Database:
             row = await cur.fetchone()
             return int(row[0]) if row else 0
 
-    # ── health ──────────────────────────────────────────────────────────────
+    # Health
     async def health_check(self) -> str:
         try:
             async with aiosqlite.connect(self.path) as db:
                 await db.execute("SELECT 1")
             return "ok"
         except aiosqlite.Error as exc:
-            # Log the full error internally for ops; return a generic string
-            # to callers so /health doesn't leak driver internals to clients.
+            # Log details for ops; return a generic string so /health leaks no
+            # driver internals to clients.
             _log.error("database_health_check_failed", error=str(exc))
             return "error"
