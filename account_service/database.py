@@ -20,6 +20,9 @@ from decimal import Decimal
 from typing import Any, Optional
 
 import aiosqlite
+import structlog
+
+_log = structlog.get_logger()
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS transactions (
@@ -230,4 +233,5 @@ class Database:
                 await db.execute("SELECT 1")
             return "ok"
         except aiosqlite.Error as exc:
-            return f"error: {exc}"
+            _log.error("database_health_check_failed", error=str(exc))
+            return "error"
