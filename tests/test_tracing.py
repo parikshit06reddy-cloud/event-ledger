@@ -67,3 +67,51 @@ async def test_w3c_traceparent_header_propagates(gateway_with_recording):
     tp = downstream.headers.get("traceparent") or downstream.headers.get("Traceparent")
     assert tp is not None, "OpenTelemetry did not inject traceparent header"
     assert TRACEPARENT_RE.match(tp), f"malformed traceparent: {tp}"
+
+
+@pytest.mark.asyncio
+async def test_account_service_log_carries_propagated_trace_id(
+    gateway_client, captured_log_entries,
+):
+    """End-to-end trace continuity. The Account Service's structured log
+    output MUST carry the same trace_id the client originally passed to the
+    gateway — proves header propagation reaches structured logging, not just
+    that an outbound HTTP header was set.
+    """
+    trace_id = "trace-end-to-end-verify-abc"
+    resp = await gateway_client.post(
+        "/events",
+        json={**EVENT, "eventId": "evt-trace-log-continuity"},
+        headers={"X-Trace-ID": trace_id},
+    )
+    assert resp.status_code == 201
+
+    # The Account Service emits a unique log event for each applied transaction.
+    tx_logs = [
+        e for e in captured_log_entries
+        if e.get("event") == "transaction_applied"
+    ]
+    assert tx_logs, "no transaction_applied log emitted by account-service"
+    log = tx_logs[0]
+    assert log.get("trace_id") == trace_id, (
+        f"account-service log did not carry the gateway trace_id; got {log!r}"
+    )
+    assert log.get("service_name") == "account-service", (
+        f"account-service log not tagged with correct service_name; got {log!r}"
+    )
+
+    # And the gateway's own confirmation log (emitted AFTER the nested account
+    # service call) must still carry the original trace_id and the gateway's
+    # service_name — proves token-based contextvar reset works on nested ASGI.
+    gw_logs = [
+        e for e in captured_log_entries
+        if e.get("event") == "event_recorded"
+    ]
+    assert gw_logs, "no event_recorded log emitted by gateway"
+    gw = gw_logs[0]
+    assert gw.get("trace_id") == trace_id, (
+        f"gateway post-call log lost trace_id (nested middleware bug); got {gw!r}"
+    )
+    assert gw.get("service_name") == "event-gateway", (
+        f"gateway post-call log mis-tagged; got {gw!r}"
+    )
