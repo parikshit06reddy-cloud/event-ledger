@@ -6,6 +6,7 @@ order** and **more than once**. The system handles both correctly, computes
 account balances, degrades gracefully when a service is unavailable, and ships
 with distributed tracing, metrics, structured logs, and health checks.
 
+[![CI](https://github.com/parikshit06reddy-cloud/event-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/parikshit06reddy-cloud/event-ledger/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-58%20passing-brightgreen.svg)](#testing)
