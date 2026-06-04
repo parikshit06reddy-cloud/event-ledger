@@ -7,6 +7,8 @@ All errors share the standard envelope:
                   "details": {"errors": [{"field": "...", "message": "...", "type": "..."}]}},
       "traceId": "..."
     }
+
+Validation failures return HTTP 400 per the assessment spec.
 """
 from __future__ import annotations
 
@@ -40,33 +42,51 @@ def _has_field_missing(errors: list[dict], field: str) -> bool:
 @pytest.mark.asyncio
 async def test_missing_required_fields(gateway_client):
     resp = await gateway_client.post("/events", json={})
-    assert resp.status_code == 422
+    assert resp.status_code == 400
     body = resp.json()
     assert body["error"]["code"] == "VALIDATION_ERROR"
-    assert body["traceId"]  # always populated from request.state
+    assert body["traceId"]
     errors = _field_errors(body)
     for field in ("eventId", "accountId", "type", "amount", "currency", "eventTimestamp"):
         assert _has_field_missing(errors, field), f"missing should be reported for {field}"
 
 
+# Per-field omission matrix. Catches regressions where one field's `missing`
+# error path breaks while the bulk `{}` test still passes.
+@pytest.mark.parametrize(
+    "omit",
+    ["eventId", "accountId", "type", "amount", "currency", "eventTimestamp"],
+)
+@pytest.mark.asyncio
+async def test_each_required_field_missing_individually(gateway_client, omit):
+    payload = {k: v for k, v in VALID_EVENT.items() if k != omit}
+    resp = await gateway_client.post("/events", json=payload)
+    assert resp.status_code == 400
+    body = resp.json()
+    assert body["error"]["code"] == "VALIDATION_ERROR"
+    assert _has_field_missing(_field_errors(body), omit), (
+        f"missing-field error for '{omit}' not surfaced; errors={_field_errors(body)}"
+    )
+
+
 @pytest.mark.asyncio
 async def test_amount_zero_rejected(gateway_client):
     resp = await gateway_client.post("/events", json={**VALID_EVENT, "amount": 0})
-    assert resp.status_code == 422
+    assert resp.status_code == 400
     assert _has_message(_field_errors(resp.json()), "amount must be greater than 0")
 
 
 @pytest.mark.asyncio
 async def test_amount_negative_rejected(gateway_client):
     resp = await gateway_client.post("/events", json={**VALID_EVENT, "amount": -5})
-    assert resp.status_code == 422
+    assert resp.status_code == 400
     assert _has_message(_field_errors(resp.json()), "amount must be greater than 0")
 
 
 @pytest.mark.asyncio
 async def test_unknown_type_rejected(gateway_client):
     resp = await gateway_client.post("/events", json={**VALID_EVENT, "type": "TRANSFER"})
-    assert resp.status_code == 422
+    assert resp.status_code == 400
     assert _has_message(_field_errors(resp.json()), "type must be CREDIT or DEBIT")
 
 
@@ -75,7 +95,7 @@ async def test_bad_timestamp_rejected(gateway_client):
     resp = await gateway_client.post(
         "/events", json={**VALID_EVENT, "eventTimestamp": "not-a-timestamp"},
     )
-    assert resp.status_code == 422
+    assert resp.status_code == 400
     assert _has_message(
         _field_errors(resp.json()),
         "eventTimestamp must be a valid ISO 8601 datetime",
@@ -100,7 +120,6 @@ async def test_amount_accepts_string_input(gateway_client):
         json={**VALID_EVENT, "eventId": "evt-string-amt", "amount": "0.10"},
     )
     assert resp.status_code == 201
-    # Exact precision survives: "0.10" → Decimal("0.10") → "0.10" on the wire.
     assert resp.json()["amount"] == "0.10"
 
 
@@ -111,7 +130,7 @@ async def test_amount_rejects_nan_and_inf(gateway_client):
         resp = await gateway_client.post(
             "/events", json={**VALID_EVENT, "eventId": f"evt-bad-{bad}", "amount": bad},
         )
-        assert resp.status_code == 422, f"should reject amount={bad!r}"
+        assert resp.status_code == 400, f"should reject amount={bad!r}"
 
 
 @pytest.mark.asyncio

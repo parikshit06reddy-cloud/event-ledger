@@ -89,7 +89,7 @@ async def test_account_id_mismatch_returns_standard_envelope(account_client):
         "/accounts/acct-from-url/transactions",
         json={**VALID_TX, "accountId": "acct-from-body"},
     )
-    assert resp.status_code == 422
+    assert resp.status_code == 400
     body = resp.json()
     assert body["error"]["code"] == "ACCOUNT_ID_MISMATCH"
     assert body["traceId"]
