@@ -1,18 +1,14 @@
 """Observability stack: OpenTelemetry + structlog + structured access logs.
 
-Responsibilities:
-  * Configure OpenTelemetry SDK (no-op exporter by default; OTLP/HTTP exporter
-    is enabled when `OTEL_EXPORTER_OTLP_ENDPOINT` is set).
-  * Install FastAPI auto-instrumentation so every inbound request produces a
-    span — W3C `traceparent` propagation is explicit in `account_client.py`
-    via `opentelemetry.propagate.inject()` so it survives Starlette's
-    BaseHTTPMiddleware sub-task hand-off.
-  * Configure structlog JSON renderer that pulls the active span's trace_id
-    into every log line (no manual plumbing in handlers).
-  * Provide a `TracingMiddleware` that ALSO honours the legacy `X-Trace-ID`
-    header — accepts it as input and echoes/propagates it as a span attribute.
-  * Provide a `AccessLogMiddleware` that emits one structured JSON line per
-    request, replacing uvicorn's plaintext access log.
+Per-request `trace_id` and `service_name` are bound into structlog's
+contextvars on entry and reset to the *previous* values on exit. The token-
+based reset means that when a service is called via an in-process ASGI
+transport (which happens in tests for gateway -> account-service), the
+inner service's middleware does not clobber the outer service's context
+when it finishes.
+
+The processor chain emits `log_level` and `service_name` (spec field names),
+plus `timestamp`, `trace_id`, `otel_trace_id`, and the event keyword.
 """
 from __future__ import annotations
 
@@ -36,46 +32,48 @@ from starlette.responses import Response
 TRACE_HEADER = "X-Trace-ID"
 
 
-# Track which service names have already configured tracing in this process.
-# Idempotent re-init is a no-op for the same name; a different name silently
-# shares the existing TracerProvider (a process can only have one).
+# Track services that have already configured tracing in this process so the
+# second call (e.g. when both services boot in the same test process) is a
+# no-op rather than silently sharing a TracerProvider tagged with the wrong
+# service name.
 _initialized_services: set[str] = set()
 
 
 def configure_logging(service_name: str) -> None:
-    """Configure structlog + stdlib logging with a JSON renderer."""
+    """Configure structlog + stdlib logging with a JSON renderer.
+
+    service_name is intentionally NOT closed-over here; it is bound per-request
+    in TracingMiddleware via contextvars, so the same global structlog config
+    correctly tags every service's logs in a multi-service test process.
+    """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
-    # Silence uvicorn's plaintext access log — `AccessLogMiddleware` emits
-    # structured equivalents.
+    # uvicorn's plaintext access log is silenced; AccessLogMiddleware emits a
+    # structured equivalent.
     logging.getLogger("uvicorn.access").disabled = True
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
+            _log_level_processor,
             structlog.processors.TimeStamper(fmt="iso", utc=True),
-            _service_processor(service_name),
             _otel_trace_id_processor,
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
         logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
-        cache_logger_on_first_use=True,
+        # cache_logger_on_first_use=False: each `log.info(...)` call resolves
+        # the current processor chain. The microsecond-per-call overhead is
+        # negligible for an HTTP service, and it makes log capture / processor
+        # swaps work correctly in tests.
+        cache_logger_on_first_use=False,
     )
 
 
 def configure_tracing(service_name: str, otlp_endpoint: Optional[str] = None) -> None:
-    """Wire up the OpenTelemetry SDK once per process.
-
-    OTLP export is opt-in: if `otlp_endpoint` is None or empty, spans are
-    still created locally (so log lines carry trace_id) but never shipped.
-    """
+    """Wire up OpenTelemetry once per process. Idempotent per service name."""
     if service_name in _initialized_services:
         return
     _initialized_services.add(service_name)
 
-    # Only set a new TracerProvider if one hasn't already been configured by
-    # an earlier `configure_tracing` call (e.g. by another service in the same
-    # test process). Subsequent calls share the existing provider.
     current = trace.get_tracer_provider()
     if current.__class__.__name__ == "ProxyTracerProvider":
         resource = Resource.create({SERVICE_NAME: service_name})
@@ -91,21 +89,13 @@ def configure_tracing(service_name: str, otlp_endpoint: Optional[str] = None) ->
 
 
 def instrument_app(app: Any) -> None:
-    """Attach FastAPI + httpx auto-instrumentation. Idempotent.
-
-    Each FastAPI app instance is instrumented at most once; the global httpx
-    instrumentor is also guarded so repeat tests don't emit warnings.
-    """
+    """Attach FastAPI + httpx auto-instrumentation. Idempotent per app + global httpx."""
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
     from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 
     if not getattr(app, "_is_instrumented_by_opentelemetry", False):
-        FastAPIInstrumentor.instrument_app(
-            app,
-            # Don't trace observability endpoints — scrape traffic creates
-            # infinite-loop noise when scrape interval < trace export interval.
-            excluded_urls="/health,/metrics,/prometheus",
-        )
+        # Don't trace observability endpoints; scrape traffic creates noisy spans.
+        FastAPIInstrumentor.instrument_app(app, excluded_urls="/health,/metrics,/prometheus")
 
     httpx_instrumentor = HTTPXClientInstrumentor()
     if not httpx_instrumentor.is_instrumented_by_opentelemetry:
@@ -113,12 +103,12 @@ def instrument_app(app: Any) -> None:
 
 
 # ── structlog processors ────────────────────────────────────────────────────
-def _service_processor(service_name: str) -> Callable[..., dict[str, Any]]:
-    def _add_service(_logger: Any, _method: str, event_dict: dict[str, Any]) -> dict[str, Any]:
-        event_dict.setdefault("service", service_name)
-        return event_dict
-
-    return _add_service
+def _log_level_processor(
+    _logger: Any, method_name: str, event_dict: dict[str, Any],
+) -> dict[str, Any]:
+    """Emit `log_level` (spec field name) instead of structlog's default `level`."""
+    event_dict["log_level"] = method_name
+    return event_dict
 
 
 def _otel_trace_id_processor(
@@ -133,44 +123,39 @@ def _otel_trace_id_processor(
 
 # ── Middleware ──────────────────────────────────────────────────────────────
 class TracingMiddleware(BaseHTTPMiddleware):
-    """Per-request glue: X-Trace-ID + structlog contextvar binding.
+    """Bind `trace_id` and `service_name` for the duration of the request.
 
-    1. Reads X-Trace-ID from the inbound request, mints uuid4 if absent.
-    2. Stashes it on `request.state.trace_id` so route handlers can forward
-       it on outbound HTTP calls.
-    3. Binds it into structlog contextvars so every log line in this request
-       carries it without manual plumbing.
-    4. Tags the active OTel span with `x_trace_id` so the legacy ID is
-       searchable in Jaeger alongside the W3C trace_id.
-    5. Echoes the trace_id back in the response header.
+    Token-based bind/reset (vs clear_contextvars) ensures that nested ASGI calls
+    restore the outer service's context on exit instead of wiping it.
     """
 
+    def __init__(self, app: Any, service_name: str) -> None:
+        super().__init__(app)
+        self.service_name = service_name
+
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        incoming = request.headers.get(TRACE_HEADER)
-        trace_id = incoming if incoming else str(uuid.uuid4())
+        trace_id = request.headers.get(TRACE_HEADER) or str(uuid.uuid4())
         request.state.trace_id = trace_id
 
+        # Attach the legacy ID as a span attribute so it is searchable in Jaeger
+        # alongside the W3C trace_id.
         span = trace.get_current_span()
         if span is not None and span.get_span_context().is_valid:
             span.set_attribute("x_trace_id", trace_id)
 
-        structlog.contextvars.clear_contextvars()
-        structlog.contextvars.bind_contextvars(trace_id=trace_id)
+        tokens = structlog.contextvars.bind_contextvars(
+            trace_id=trace_id, service_name=self.service_name,
+        )
         try:
             response = await call_next(request)
         finally:
-            structlog.contextvars.clear_contextvars()
+            structlog.contextvars.reset_contextvars(**tokens)
         response.headers[TRACE_HEADER] = trace_id
         return response
 
 
 class AccessLogMiddleware(BaseHTTPMiddleware):
-    """Emits one structured JSON line per HTTP request.
-
-    Replaces uvicorn's plaintext access log. Captures method, path, status
-    code, duration_ms, trace_id, client_ip. Skips probe paths so a scrape
-    storm cannot drown the log stream.
-    """
+    """One structured JSON line per HTTP request. Probe paths are skipped."""
 
     _SKIP = frozenset({"/health", "/metrics", "/prometheus"})
 

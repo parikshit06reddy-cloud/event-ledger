@@ -1,7 +1,11 @@
 """Observability stack for the Account Service: OTel + structlog + access logs.
 
 Intentionally a near-duplicate of `gateway.observability` so the two services
-have ZERO cross-imports (REQUIREMENT 4: service separation).
+have ZERO cross-imports (REQUIREMENT 5: service separation).
+
+Per-request `trace_id` and `service_name` are bound into structlog's
+contextvars on entry and reset to the previous values on exit; nested ASGI
+calls therefore correctly restore the outer service's context.
 """
 from __future__ import annotations
 
@@ -29,25 +33,32 @@ _initialized_services: set[str] = set()
 
 
 def configure_logging(service_name: str) -> None:
+    """Configure structlog + stdlib logging with a JSON renderer.
+
+    service_name is bound per-request by TracingMiddleware via contextvars,
+    not closed-over here, so the same global structlog config correctly tags
+    every service's logs in a multi-service test process.
+    """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     logging.getLogger("uvicorn.access").disabled = True
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
+            _log_level_processor,
             structlog.processors.TimeStamper(fmt="iso", utc=True),
-            _service_processor(service_name),
             _otel_trace_id_processor,
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
         logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
-        cache_logger_on_first_use=True,
+        # See gateway/observability.py for the rationale: per-call resolution
+        # is cheap and makes log-capture tests work correctly.
+        cache_logger_on_first_use=False,
     )
 
 
 def configure_tracing(service_name: str, otlp_endpoint: Optional[str] = None) -> None:
-    """Wire up the OpenTelemetry SDK once per process. Idempotent per service name."""
+    """Wire up OpenTelemetry once per process. Idempotent per service name."""
     if service_name in _initialized_services:
         return
     _initialized_services.add(service_name)
@@ -71,19 +82,15 @@ def instrument_app(app: Any) -> None:
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
     if not getattr(app, "_is_instrumented_by_opentelemetry", False):
-        FastAPIInstrumentor.instrument_app(
-            app,
-            excluded_urls="/health,/metrics,/prometheus",
-        )
+        FastAPIInstrumentor.instrument_app(app, excluded_urls="/health,/metrics,/prometheus")
 
 
 # ── structlog processors ────────────────────────────────────────────────────
-def _service_processor(service_name: str) -> Callable[..., dict[str, Any]]:
-    def _add_service(_logger: Any, _method: str, event_dict: dict[str, Any]) -> dict[str, Any]:
-        event_dict.setdefault("service", service_name)
-        return event_dict
-
-    return _add_service
+def _log_level_processor(
+    _logger: Any, method_name: str, event_dict: dict[str, Any],
+) -> dict[str, Any]:
+    event_dict["log_level"] = method_name
+    return event_dict
 
 
 def _otel_trace_id_processor(
@@ -98,25 +105,31 @@ def _otel_trace_id_processor(
 
 # ── Middleware ──────────────────────────────────────────────────────────────
 class TracingMiddleware(BaseHTTPMiddleware):
-    """Reads or generates the X-Trace-ID header; binds it to structlog contextvars."""
+    """Bind `trace_id` and `service_name` for the duration of the request.
+
+    Continues the X-Trace-ID supplied by the gateway when present, mints a
+    UUID4 only when called directly without a header.
+    """
+
+    def __init__(self, app: Any, service_name: str) -> None:
+        super().__init__(app)
+        self.service_name = service_name
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        incoming = request.headers.get(TRACE_HEADER)
-        # Generate if missing so direct probes still produce a correlation ID,
-        # though the gateway is expected to always propagate one.
-        trace_id = incoming if incoming else str(uuid.uuid4())
+        trace_id = request.headers.get(TRACE_HEADER) or str(uuid.uuid4())
         request.state.trace_id = trace_id
 
         span = trace.get_current_span()
         if span is not None and span.get_span_context().is_valid:
             span.set_attribute("x_trace_id", trace_id)
 
-        structlog.contextvars.clear_contextvars()
-        structlog.contextvars.bind_contextvars(trace_id=trace_id)
+        tokens = structlog.contextvars.bind_contextvars(
+            trace_id=trace_id, service_name=self.service_name,
+        )
         try:
             response = await call_next(request)
         finally:
-            structlog.contextvars.clear_contextvars()
+            structlog.contextvars.reset_contextvars(**tokens)
         response.headers[TRACE_HEADER] = trace_id
         return response
 
