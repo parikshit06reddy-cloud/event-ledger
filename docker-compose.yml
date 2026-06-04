@@ -1,0 +1,69 @@
+services:
+  account-service:
+    build:
+      context: ./account_service
+      dockerfile: Dockerfile
+    container_name: account-service
+    ports:
+      - "8001:8001"
+    environment:
+      SERVICE_NAME: account-service
+      DATABASE_PATH: /data/account.db
+      # OTel exporter — empty means "spans created but never shipped".
+      # Set to the Jaeger profile below to see traces in the UI at :16686.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes:
+      - account_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx,sys; sys.exit(0 if httpx.get('http://localhost:8001/health',timeout=2).status_code==200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  event-gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: event-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      SERVICE_NAME: event-gateway
+      DATABASE_PATH: /data/gateway.db
+      ACCOUNT_SERVICE_URL: http://account-service:8001
+      HTTP_TIMEOUT_SECONDS: "3.0"
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: "3"
+      CIRCUIT_BREAKER_RECOVERY_SECONDS: "30"
+      RATE_LIMIT_PER_MINUTE: "120"
+      OUTBOX_FALLBACK_ENABLED: "${OUTBOX_FALLBACK_ENABLED:-false}"
+      OUTBOX_POLL_INTERVAL_SECONDS: "2.0"
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes:
+      - gateway_data:/data
+    depends_on:
+      account-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx,sys; sys.exit(0 if httpx.get('http://localhost:8000/health',timeout=2).status_code==200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # Optional: distributed-trace visualization. Enable with
+  #   OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile tracing up
+  # Then open http://localhost:16686 to see the gateway→account-service spans.
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    container_name: jaeger
+    profiles: ["tracing"]
+    ports:
+      - "16686:16686"  # Jaeger UI
+      - "4318:4318"    # OTLP/HTTP receiver — what our services export to
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+
+volumes:
+  account_data:
+  gateway_data:
