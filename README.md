@@ -265,36 +265,69 @@ new/
 │   ├── database.py           # aiosqlite + WAL, events + outbox tables
 │   ├── observability.py      # OTel + structlog + access-log middleware
 │   ├── metrics.py            # JSON + Prometheus exposers
+│   ├── errors.py             # Standard error envelope + FastAPI handlers
 │   ├── account_client.py     # Timeout + Retry + Circuit Breaker
-│   ├── rate_limit.py         # Token-bucket middleware
-│   ├── outbox.py             # Async-fallback replay worker
+│   ├── rate_limit.py         # Bounded token-bucket middleware (LRU + TTL)
+│   ├── outbox.py             # Async-fallback replay worker (with DLQ)
 │   ├── main.py               # FastAPI app, routes, lifespan
 │   └── Dockerfile
 ├── account_service/
 │   ├── requirements.txt
 │   ├── models.py             # Pydantic v2 schemas (Decimal money)
-│   ├── database.py           # aiosqlite + WAL
+│   ├── database.py           # aiosqlite + WAL, materialized balance
 │   ├── observability.py      # OTel + structlog + access-log middleware
-│   ├── main.py               # FastAPI app, /metrics + /prometheus
+│   ├── metrics.py            # JSON + Prometheus exposers
+│   ├── errors.py             # Standard error envelope + FastAPI handlers
+│   ├── main.py               # FastAPI app, routes, lifespan
 │   └── Dockerfile
 ├── tests/
 │   ├── conftest.py
 │   ├── contracts/account_service.contract.json
-│   ├── test_validation.py
-│   ├── test_idempotency.py          (+ concurrent + metric)
+│   ├── test_validation.py            (+ standard error envelope)
+│   ├── test_idempotency.py           (+ concurrent dupes + metric)
 │   ├── test_out_of_order.py
-│   ├── test_health.py               (+ degraded 503)
-│   ├── test_tracing.py              (+ W3C traceparent)
-│   ├── test_resiliency.py           (breaker state machine)
-│   ├── test_resiliency_timeout.py   (timeout path)
+│   ├── test_health.py                (+ degraded 503)
+│   ├── test_tracing.py               (+ W3C traceparent)
+│   ├── test_resiliency.py            (breaker state machine)
+│   ├── test_resiliency_timeout.py    (timeout path)
 │   ├── test_no_retry_on_4xx.py
 │   ├── test_balance_proxy.py
 │   ├── test_rate_limit.py
+│   ├── test_rate_limit_eviction.py   (LRU + TTL bounded memory)
 │   ├── test_outbox.py
+│   ├── test_outbox_dead_letter.py    (max_attempts → DLQ + metric)
 │   ├── test_prometheus.py
 │   ├── test_contracts.py
-│   └── test_integration.py          (+ Decimal precision)
+│   └── test_integration.py           (+ Decimal precision)
 ├── docker-compose.yml
+├── pyproject.toml                    # pytest + ruff config
 ├── .gitignore
 └── README.md
+```
+
+## Error envelope
+
+Every 4xx / 5xx response from either service uses the same shape so clients
+can rely on a single error-handling code path:
+
+```json
+{
+  "error": {
+    "code":    "STABLE_MACHINE_CODE",
+    "message": "Human-readable description.",
+    "details": { "...": "optional structured context" }
+  },
+  "traceId": "the X-Trace-ID for this request"
+}
+```
+
+Stable codes: `VALIDATION_ERROR`, `NOT_FOUND`, `ACCOUNT_SERVICE_UNAVAILABLE`,
+`ACCOUNT_ID_MISMATCH`, `RATE_LIMIT_EXCEEDED`.
+
+## Lint & test
+
+```bash
+pip install -r gateway/requirements.txt ruff
+ruff check gateway/ account_service/ tests/    # zero issues expected
+pytest tests/ -v                                # 48 passing
 ```
