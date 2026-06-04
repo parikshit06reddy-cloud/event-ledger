@@ -5,7 +5,6 @@ import pytest
 
 from gateway.account_client import CircuitState
 
-
 EVENT = {
     "eventId": "evt-res-1",
     "accountId": "acct-res",
@@ -24,8 +23,9 @@ async def test_post_returns_503_when_account_service_down(
     resp = await client.post("/events", json=EVENT)
     assert resp.status_code == 503
     body = resp.json()
-    assert body["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
-    assert "Account Service unavailable" in body["error"]
+    assert body["error"]["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
+    assert "Account Service unavailable" in body["error"]["message"]
+    assert body["traceId"]
     # Tenacity retried 3x before giving up.
     assert failing.calls == 3
 
@@ -64,7 +64,7 @@ async def test_circuit_opens_after_three_consecutive_failures(
 ):
     client, failing, app = gateway_with_failing_downstream
 
-    # Three failed POSTs trip the breaker (3 calls × 3 retries = 9 transport attempts).
+    # Three failed POSTs trip the breaker (3 calls * 3 retries = 9 transport attempts).
     for i in range(3):
         resp = await client.post(
             "/events", json={**EVENT, "eventId": f"evt-fail-{i}"}
@@ -78,7 +78,7 @@ async def test_circuit_opens_after_three_consecutive_failures(
     calls_before = failing.calls
     resp = await client.post("/events", json={**EVENT, "eventId": "evt-fail-3"})
     assert resp.status_code == 503
-    assert resp.json()["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
+    assert resp.json()["error"]["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
     assert failing.calls == calls_before  # no new downstream attempts
 
 
@@ -88,7 +88,7 @@ async def test_circuit_recovers_to_half_open_then_closed(
 ):
     import asyncio
 
-    client, failing, app = gateway_with_failing_downstream
+    client, _failing, app = gateway_with_failing_downstream
 
     # Trip the breaker.
     for i in range(3):
@@ -101,22 +101,27 @@ async def test_circuit_recovers_to_half_open_then_closed(
 
     # Swap the failing transport for a working one so the HALF_OPEN probe succeeds.
     import httpx
-    from account_service.main import Settings as AccountSettings, create_app as create_account
     from asgi_lifespan import LifespanManager
 
-    settings = AccountSettings(database_path=str(app.state.settings.database_path) + ".acct", service_name="account-service")
+    from account_service.main import Settings as AccountSettings
+    from account_service.main import create_app as create_account
+
+    settings = AccountSettings(
+        database_path=str(app.state.settings.database_path) + ".acct",
+        service_name="account-service",
+    )
     account_app = create_account(settings)
     async with LifespanManager(account_app):
-        await app.state.account_client._client.aclose()
+        await app.state.account_client.shutdown()
         app.state.account_client.set_client(
             httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=account_app),
                 base_url="http://account.test",
-            )
+            ),
         )
 
         resp = await client.post(
-            "/events", json={**EVENT, "eventId": "evt-recovery-1"}
+            "/events", json={**EVENT, "eventId": "evt-recovery-1"},
         )
         assert resp.status_code in (200, 201)
         # HALF_OPEN probe succeeded → breaker closes.

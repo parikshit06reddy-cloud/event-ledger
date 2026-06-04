@@ -10,11 +10,10 @@ transport is an ASGITransport mounted on the account_service app. This means:
 from __future__ import annotations
 
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import AsyncIterator
 
 import httpx
-import pytest
 import pytest_asyncio
 from asgi_lifespan import LifespanManager
 
@@ -28,7 +27,6 @@ from account_service.main import create_app as create_account_app  # noqa: E402
 from gateway.account_client import AccountClient, CircuitBreaker  # noqa: E402
 from gateway.main import Settings as GatewaySettings  # noqa: E402
 from gateway.main import create_app as create_gateway_app  # noqa: E402
-
 
 GATEWAY_BASE = "http://gateway.test"
 ACCOUNT_BASE = "http://account.test"
@@ -54,12 +52,8 @@ def _gateway_settings(tmp_path, **overrides) -> GatewaySettings:
 
 
 def _reset_breaker(breaker: CircuitBreaker) -> None:
-    """Fixture isolation — older fixtures may have left state behind."""
-    from gateway.account_client import CircuitState
-
-    breaker.state = CircuitState.CLOSED
-    breaker.failure_count = 0
-    breaker._opened_at = None  # noqa: SLF001 — test-time invasive reset is acceptable
+    """Fixture isolation — uses the public `reset()` method."""
+    breaker.reset()
 
 
 class RecordingTransport(httpx.AsyncBaseTransport):

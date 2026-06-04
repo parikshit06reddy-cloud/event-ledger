@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import pytest
 
-
 EVENT = {
     "eventId": "evt-rl-{}",
     "accountId": "acct-rl",
@@ -33,15 +32,16 @@ async def test_post_rate_limited_with_429(rate_limited_gateway):
     resp = await client.post("/events", json={**EVENT, "eventId": "evt-rl-3"})
     assert resp.status_code == 429
     body = resp.json()
-    assert body["code"] == "RATE_LIMIT_EXCEEDED"
+    assert body["error"]["code"] == "RATE_LIMIT_EXCEEDED"
     assert int(resp.headers["Retry-After"]) >= 1
-    assert body["retryAfterSeconds"] >= 1
+    assert body["error"]["details"]["retryAfterSeconds"] >= 1
+    assert body["traceId"]
 
 
 @pytest.mark.asyncio
 async def test_get_endpoints_not_rate_limited(rate_limited_gateway):
     """Reads, /health, /metrics MUST stay available even under POST limits."""
-    client, app = rate_limited_gateway
+    client, _app = rate_limited_gateway
     # Exhaust the POST bucket.
     for i in range(3):
         await client.post("/events", json={**EVENT, "eventId": f"evt-burn-{i}"})

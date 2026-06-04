@@ -9,7 +9,6 @@ from decimal import Decimal
 
 import pytest
 
-
 CREDIT = {
     "eventId": "evt-int-credit",
     "accountId": "acct-int",
@@ -70,7 +69,7 @@ async def test_credit_then_debit_full_flow(gateway_client, account_client):
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_decimal_precision_survives_full_round_trip(gateway_client, account_client):
-    """The canonical 'floats break money' counter-example: 0.10 × 3 = 0.30.
+    """The canonical 'floats break money' counter-example: 0.10 * 3 = 0.30.
 
     With float arithmetic in any link of the chain, the balance would come back
     as 0.30000000000000004. With Decimal end-to-end, it stays exact.

@@ -14,7 +14,6 @@ import pytest
 
 from tests.conftest import ACCOUNT_BASE, FailingTransport
 
-
 EVENT = {
     "eventId": "evt-outbox-1",
     "accountId": "acct-outbox",
@@ -28,11 +27,11 @@ EVENT = {
 @pytest.mark.asyncio
 async def test_outbox_queues_when_downstream_fails(gateway_with_outbox):
     """Flip the gateway's downstream to FailingTransport mid-test, POST, observe 202."""
-    client, account_app, app = gateway_with_outbox
+    client, _account_app, app = gateway_with_outbox
 
     # Switch to a failing downstream client.
     ac = app.state.account_client
-    old_client = ac._client  # noqa: SLF001
+    old_client = ac._client
     await old_client.aclose()
     failing = FailingTransport()
     ac.set_client(httpx.AsyncClient(transport=failing, base_url=ACCOUNT_BASE))
@@ -57,7 +56,7 @@ async def test_outbox_replays_when_downstream_recovers(gateway_with_outbox):
 
     # Phase 1: break the downstream and POST → 202.
     ac = app.state.account_client
-    old_client = ac._client  # noqa: SLF001
+    old_client = ac._client
     await old_client.aclose()
     failing = FailingTransport()
     ac.set_client(httpx.AsyncClient(transport=failing, base_url=ACCOUNT_BASE))
@@ -65,7 +64,7 @@ async def test_outbox_replays_when_downstream_recovers(gateway_with_outbox):
     assert resp.status_code == 202
 
     # Phase 2: restore the downstream by swapping back to the working ASGITransport.
-    await ac._client.aclose()  # noqa: SLF001
+    await ac._client.aclose()
     ac.set_client(
         httpx.AsyncClient(
             transport=httpx.ASGITransport(app=account_app), base_url=ACCOUNT_BASE
@@ -76,7 +75,7 @@ async def test_outbox_replays_when_downstream_recovers(gateway_with_outbox):
 
     ac.breaker.state = CircuitState.CLOSED
     ac.breaker.failure_count = 0
-    ac.breaker._opened_at = None  # noqa: SLF001
+    ac.breaker._opened_at = None
 
     # Phase 3: wait for the worker (poll_interval=0.2s) to drain.
     for _ in range(30):

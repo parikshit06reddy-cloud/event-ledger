@@ -26,9 +26,10 @@ async def test_balance_proxy_happy_path(gateway_client, account_client):
 @pytest.mark.asyncio
 async def test_balance_proxy_503_when_downstream_down(gateway_with_failing_downstream):
     """Spec REQUIREMENT 9: balance queries return a clear error when downstream
-    is unreachable. We return 503 + the same ACCOUNT_SERVICE_UNAVAILABLE shape
-    the POST path uses."""
+    is unreachable. We return 503 with the standard error envelope."""
     client, _failing, _app = gateway_with_failing_downstream
     resp = await client.get("/accounts/acct-anything/balance")
     assert resp.status_code == 503
-    assert resp.json()["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
+    body = resp.json()
+    assert body["error"]["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
+    assert body["traceId"]

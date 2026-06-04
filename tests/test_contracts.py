@@ -16,7 +16,6 @@ from typing import Any
 
 import pytest
 
-
 CONTRACT_PATH = Path(__file__).parent / "contracts" / "account_service.contract.json"
 
 
@@ -79,6 +78,21 @@ async def test_get_balance_response_matches_contract(account_client):
     body = resp.json()
     assert _matches_required(body, schema["required"])
     assert isinstance(body["balance"], str), "balance must be Decimal-as-string"
+
+
+@pytest.mark.contract
+@pytest.mark.asyncio
+async def test_account_id_mismatch_returns_standard_envelope(account_client):
+    """Provider hardening: a body whose `accountId` disagrees with the URL
+    path returns the standard error envelope with a stable, machine-readable code."""
+    resp = await account_client.post(
+        "/accounts/acct-from-url/transactions",
+        json={**VALID_TX, "accountId": "acct-from-body"},
+    )
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["error"]["code"] == "ACCOUNT_ID_MISMATCH"
+    assert body["traceId"]
 
 
 @pytest.mark.contract

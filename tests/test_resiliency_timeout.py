@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import pytest
 
-
 EVENT = {
     "eventId": "evt-timeout-1",
     "accountId": "acct-timeout",
@@ -25,8 +24,7 @@ async def test_post_503_when_downstream_hangs(gateway_with_slow_downstream):
     client, slow, _app = gateway_with_slow_downstream
     resp = await client.post("/events", json=EVENT)
     assert resp.status_code == 503
-    body = resp.json()
-    assert body["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
+    assert resp.json()["error"]["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
     # The per-attempt timeout fires, tenacity retries → exactly 3 transport attempts.
     assert slow.calls == 3
 
@@ -36,6 +34,6 @@ async def test_balance_proxy_503_when_downstream_hangs(gateway_with_slow_downstr
     client, slow, _app = gateway_with_slow_downstream
     resp = await client.get("/accounts/acct-x/balance")
     assert resp.status_code == 503
-    assert resp.json()["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
+    assert resp.json()["error"]["code"] == "ACCOUNT_SERVICE_UNAVAILABLE"
     # Same retry budget applies to GETs through the resilience stack.
     assert slow.calls == 3
