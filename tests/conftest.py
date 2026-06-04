@@ -275,6 +275,44 @@ async def rate_limited_gateway(tmp_path, account_app):
             yield client, app
 
 
+class _LogListSink:
+    """structlog processor that appends every event dict into a list.
+
+    Inserted just before `JSONRenderer` in the processor chain so captured
+    entries include everything the chain has added so far (trace_id from
+    contextvars, service_name, log_level, timestamp, otel_trace_id, etc.).
+    """
+
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def __call__(self, _logger, _method_name, event_dict):
+        # Copy the dict so downstream mutations don't change what we captured.
+        self.entries.append(dict(event_dict))
+        return event_dict
+
+
+@pytest_asyncio.fixture
+async def captured_log_entries(gateway_app):
+    """Capture structlog entries WITH the full processor chain applied.
+
+    Depends on `gateway_app` so it runs AFTER `configure_logging` (gateway_app
+    is the last fixture to call it). Restores the original processor list on
+    teardown so subsequent tests are unaffected.
+    """
+    import structlog
+
+    sink = _LogListSink()
+    cfg = structlog.get_config()
+    original_processors = list(cfg["processors"])
+    new_processors = [*original_processors[:-1], sink, original_processors[-1]]
+    structlog.configure(processors=new_processors)
+    try:
+        yield sink.entries
+    finally:
+        structlog.configure(processors=original_processors)
+
+
 def pytest_configure(config) -> None:
     # Registering markers here avoids needing a pytest.ini for a clean run.
     config.addinivalue_line(
@@ -282,5 +320,5 @@ def pytest_configure(config) -> None:
         "integration: end-to-end gateway+account_service flow tests",
     )
     config.addinivalue_line(
-        "markers", "contract: schema/contract tests between gateway and account service"
+        "markers", "contract: schema/contract tests between gateway and account service",
     )
