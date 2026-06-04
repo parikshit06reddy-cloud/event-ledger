@@ -151,17 +151,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     app = FastAPI(title="Event Gateway", lifespan=lifespan)
 
-    # ── Middleware (Starlette runs them outer→inner in REVERSE add order) ──
-    # The wrapping below produces this stack for an incoming request:
-    #   1. TracingMiddleware     — bind trace_id first
-    #   2. AccessLogMiddleware   — emit structured access log
-    #   3. MetricsMiddleware     — record duration histogram + counters
-    #   4. RateLimitMiddleware   — innermost so 429s still get logged & counted
+    # Middleware order: Starlette wraps in REVERSE add order. TracingMiddleware
+    # is the outermost wrapper so trace_id is bound before any other middleware
+    # logs; RateLimitMiddleware is innermost so 429s still get counted + logged.
     if rate_limiter is not None:
         app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
     app.add_middleware(MetricsMiddleware, metrics=metrics)
     app.add_middleware(AccessLogMiddleware)
-    app.add_middleware(TracingMiddleware)
+    app.add_middleware(TracingMiddleware, service_name=settings.service_name)
 
     # OTel instrumentation runs AFTER middleware registration so the span is
     # already active by the time TracingMiddleware tags it with x_trace_id.
