@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AccountService API Contract v1",
+  "description": "Consumer-driven contract that the Event Gateway depends on. Both services validate against this file during CI so they cannot drift apart silently.",
+  "endpoints": {
+    "applyTransaction": {
+      "method": "POST",
+      "path": "/accounts/{accountId}/transactions",
+      "requestBody": {
+        "type": "object",
+        "required": ["eventId", "accountId", "type", "amount", "currency", "eventTimestamp"],
+        "properties": {
+          "eventId": {"type": "string", "minLength": 1},
+          "accountId": {"type": "string", "minLength": 1},
+          "type": {"enum": ["CREDIT", "DEBIT"]},
+          "amount": {"type": ["string", "number"], "description": "Decimal-as-string preferred for precision"},
+          "currency": {"type": "string", "minLength": 1},
+          "eventTimestamp": {"type": "string", "format": "date-time"},
+          "metadata": {"type": ["object", "null"]}
+        }
+      },
+      "responses": {
+        "201": {
+          "type": "object",
+          "required": ["eventId", "accountId", "type", "amount", "currency", "eventTimestamp"],
+          "properties": {
+            "eventId": {"type": "string"},
+            "accountId": {"type": "string"},
+            "type": {"enum": ["CREDIT", "DEBIT"]},
+            "amount": {"type": "string"},
+            "currency": {"type": "string"},
+            "eventTimestamp": {"type": "string"},
+            "metadata": {"type": ["object", "null"]}
+          }
+        },
+        "200": {"description": "Duplicate eventId; original transaction returned."},
+        "422": {"description": "Validation failure."}
+      }
+    },
+    "getBalance": {
+      "method": "GET",
+      "path": "/accounts/{accountId}/balance",
+      "responses": {
+        "200": {
+          "type": "object",
+          "required": ["accountId", "balance"],
+          "properties": {
+            "accountId": {"type": "string"},
+            "balance": {"type": "string", "description": "Decimal-as-string"}
+          }
+        }
+      }
+    }
+  }
+}
