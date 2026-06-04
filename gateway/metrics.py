@@ -1,24 +1,25 @@
-"""Metrics for the Event Gateway — exposed in TWO formats.
+"""Metrics for the Event Gateway — exposed in two formats.
 
-  * `GET /metrics`     → JSON snapshot (backwards-compatible with the original
-                        spec, easy to assert against in tests).
-  * `GET /prometheus`  → Prometheus exposition format, ready to scrape from
-                        prometheus.yml. The same in-memory counters back both.
+  * `GET /metrics`     — JSON snapshot (backward-compatible with the original
+                         spec; easy to assert against in tests).
+  * `GET /prometheus`  — Prometheus exposition format, scrape-ready.
 
-Beyond plain request/error counts, the gateway exports operationally-useful
-gauges and counters:
+The same in-memory `Metrics` instance backs both. Beyond plain request/error
+counts, the gateway exports operationally useful signals:
 
-  * gateway_circuit_breaker_state{name}  — 0=CLOSED, 1=HALF_OPEN, 2=OPEN
-  * gateway_retry_attempts_total{op}     — increments inside tenacity before_sleep
-  * gateway_idempotency_hits_total       — duplicate eventId precheck hits
-  * gateway_outbox_pending               — count of pending outbox rows
-  * gateway_request_duration_seconds     — per-route latency histogram
+  * `gateway_circuit_breaker_state{name}`   — 0=CLOSED, 1=HALF_OPEN, 2=OPEN
+  * `gateway_retry_attempts_total{op}`      — bumped from tenacity `before_sleep`
+  * `gateway_idempotency_hits_total`        — duplicate-eventId short-circuits
+  * `gateway_outbox_pending`                — pending outbox rows
+  * `gateway_outbox_failed`                 — dead-letter rows (max_attempts hit)
+  * `gateway_request_duration_seconds`      — per-route latency histogram
 """
 from __future__ import annotations
 
 import time
 from collections import defaultdict
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -32,23 +33,25 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+_LATENCY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
+
 
 class Metrics:
-    """Single in-memory metrics container; backs both JSON and Prometheus exposers."""
+    """In-memory metrics container backing both JSON and Prometheus exposers.
+
+    Each app instance gets a fresh `CollectorRegistry` so tests cannot
+    accumulate state across fixture reruns.
+    """
 
     def __init__(self) -> None:
-        # Each app instance gets a fresh registry so tests don't accumulate state
-        # across fixture reruns.
         self.registry = CollectorRegistry()
-
-        # Per-endpoint counters — keep dual representation (dict for JSON, prom
-        # Counter for /prometheus). They stay in lock-step via record_*.
+        # Dict representation for the JSON endpoint.
         self.request_count: dict[str, int] = defaultdict(int)
         self.error_count: dict[str, int] = defaultdict(int)
 
         self._prom_requests = Counter(
             "gateway_requests_total",
-            "Total HTTP requests received, labeled by method+route+status_class.",
+            "Total HTTP requests, labeled by method, route template, and status class.",
             ["method", "route", "status_class"],
             registry=self.registry,
         )
@@ -60,13 +63,11 @@ class Metrics:
         )
         self._prom_latency = Histogram(
             "gateway_request_duration_seconds",
-            "Per-route request latency.",
+            "Per-route request latency in seconds.",
             ["method", "route"],
-            buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
+            buckets=_LATENCY_BUCKETS,
             registry=self.registry,
         )
-
-        # Breaker / retry / outbox / idempotency — operationally interesting.
         self._prom_breaker_state = Gauge(
             "gateway_circuit_breaker_state",
             "Circuit breaker state: 0=CLOSED, 1=HALF_OPEN, 2=OPEN.",
@@ -89,13 +90,22 @@ class Metrics:
             "Outbox rows waiting for replay.",
             registry=self.registry,
         )
+        self._prom_outbox_failed = Gauge(
+            "gateway_outbox_failed",
+            "Outbox rows that exceeded max_attempts (dead-letter).",
+            registry=self.registry,
+        )
 
     # ── recording helpers ───────────────────────────────────────────────────
-    def record_request(self, method: str, route: str, status_code: int, duration_s: float) -> None:
+    def record_request(
+        self, *, method: str, route: str, status_code: int, duration_s: float,
+    ) -> None:
         key = f"{method} {route}"
         self.request_count[key] += 1
         status_class = f"{status_code // 100}xx"
-        self._prom_requests.labels(method=method, route=route, status_class=status_class).inc()
+        self._prom_requests.labels(
+            method=method, route=route, status_class=status_class,
+        ).inc()
         self._prom_latency.labels(method=method, route=route).observe(duration_s)
         if status_code >= 400:
             self.error_count[key] += 1
@@ -113,6 +123,9 @@ class Metrics:
     def record_outbox_pending(self, n: int) -> None:
         self._prom_outbox_pending.set(n)
 
+    def record_outbox_failed(self, n: int) -> None:
+        self._prom_outbox_failed.set(n)
+
     # ── exposers ────────────────────────────────────────────────────────────
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -125,6 +138,8 @@ class Metrics:
 
 
 class MetricsMiddleware(BaseHTTPMiddleware):
+    """Record request_count / error_count / latency for every HTTP request."""
+
     def __init__(self, app: Any, metrics: Metrics) -> None:
         super().__init__(app)
         self.metrics = metrics
@@ -137,13 +152,13 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             status_code = response.status_code
             return response
         except Exception:
-            # Treat unhandled exceptions as 5xx for counting.
             status_code = 500
             raise
         finally:
             duration_s = time.monotonic() - start
-            # Prefer the matched route template so per-event-id URLs don't blow up
-            # metric cardinality. Fall back to the raw path before routing for 404s.
+            # Use the matched route template (e.g. /accounts/{account_id}/balance)
+            # rather than the raw path, so per-account URLs don't blow up
+            # metric cardinality. Fall back to the raw path for 404s.
             route_obj = request.scope.get("route")
             route_path = getattr(route_obj, "path", None) or request.url.path
             self.metrics.record_request(
