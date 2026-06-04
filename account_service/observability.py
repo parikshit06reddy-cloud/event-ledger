@@ -1,9 +1,7 @@
-"""Observability stack for the Account Service: OpenTelemetry + structlog + access logs.
+"""Observability stack for the Account Service: OTel + structlog + access logs.
 
-Deliberately a near-duplicate of `gateway.observability` so the two services
-have ZERO cross-imports (REQUIREMENT 4: service separation). In a production
-monorepo this would be promoted to a shared library; for a take-home, the
-duplication is the more honest answer.
+Intentionally a near-duplicate of `gateway.observability` so the two services
+have ZERO cross-imports (REQUIREMENT 4: service separation).
 """
 from __future__ import annotations
 
@@ -11,7 +9,8 @@ import logging
 import sys
 import time
 import uuid
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any, Optional
 
 import structlog
 from opentelemetry import trace
@@ -23,32 +22,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
-
 TRACE_HEADER = "X-Trace-ID"
 
 
-def _otel_trace_id_processor(logger: Any, method: str, event_dict: dict[str, Any]) -> dict[str, Any]:
-    span = trace.get_current_span()
-    ctx = span.get_span_context() if span is not None else None
-    if ctx is not None and ctx.is_valid:
-        event_dict.setdefault("otel_trace_id", format_trace_id(ctx.trace_id))
-    return event_dict
-
-
-def _service_processor(service_name: str) -> Callable[..., dict[str, Any]]:
-    def _add_service(_logger: Any, _method: str, event_dict: dict[str, Any]) -> dict[str, Any]:
-        event_dict.setdefault("service", service_name)
-        return event_dict
-
-    return _add_service
+_initialized_services: set[str] = set()
 
 
 def configure_logging(service_name: str) -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(message)s",
-        stream=sys.stdout,
-    )
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     logging.getLogger("uvicorn.access").disabled = True
     structlog.configure(
         processors=[
@@ -65,43 +46,64 @@ def configure_logging(service_name: str) -> None:
     )
 
 
-_otel_initialized = False
-
-
-def configure_tracing(
-    service_name: str,
-    otlp_endpoint: Optional[str] = None,
-) -> None:
-    global _otel_initialized
-    if _otel_initialized:
+def configure_tracing(service_name: str, otlp_endpoint: Optional[str] = None) -> None:
+    """Wire up the OpenTelemetry SDK once per process. Idempotent per service name."""
+    if service_name in _initialized_services:
         return
-    resource = Resource.create({SERVICE_NAME: service_name})
-    provider = TracerProvider(resource=resource)
-    if otlp_endpoint:
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
-            OTLPSpanExporter,
-        )
+    _initialized_services.add(service_name)
 
-        exporter = OTLPSpanExporter(endpoint=f"{otlp_endpoint.rstrip('/')}/v1/traces")
-        provider.add_span_processor(BatchSpanProcessor(exporter))
-    trace.set_tracer_provider(provider)
-    _otel_initialized = True
+    current = trace.get_tracer_provider()
+    if current.__class__.__name__ == "ProxyTracerProvider":
+        resource = Resource.create({SERVICE_NAME: service_name})
+        provider = TracerProvider(resource=resource)
+        if otlp_endpoint:
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+                OTLPSpanExporter,
+            )
+
+            exporter = OTLPSpanExporter(endpoint=f"{otlp_endpoint.rstrip('/')}/v1/traces")
+            provider.add_span_processor(BatchSpanProcessor(exporter))
+        trace.set_tracer_provider(provider)
 
 
 def instrument_app(app: Any) -> None:
+    """Attach FastAPI auto-instrumentation. Idempotent per app instance."""
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-    FastAPIInstrumentor.instrument_app(
-        app,
-        excluded_urls="/health,/metrics,/prometheus",
-    )
+    if not getattr(app, "_is_instrumented_by_opentelemetry", False):
+        FastAPIInstrumentor.instrument_app(
+            app,
+            excluded_urls="/health,/metrics,/prometheus",
+        )
 
 
+# ── structlog processors ────────────────────────────────────────────────────
+def _service_processor(service_name: str) -> Callable[..., dict[str, Any]]:
+    def _add_service(_logger: Any, _method: str, event_dict: dict[str, Any]) -> dict[str, Any]:
+        event_dict.setdefault("service", service_name)
+        return event_dict
+
+    return _add_service
+
+
+def _otel_trace_id_processor(
+    _logger: Any, _method: str, event_dict: dict[str, Any],
+) -> dict[str, Any]:
+    span = trace.get_current_span()
+    ctx = span.get_span_context() if span is not None else None
+    if ctx is not None and ctx.is_valid:
+        event_dict.setdefault("otel_trace_id", format_trace_id(ctx.trace_id))
+    return event_dict
+
+
+# ── Middleware ──────────────────────────────────────────────────────────────
 class TracingMiddleware(BaseHTTPMiddleware):
+    """Reads or generates the X-Trace-ID header; binds it to structlog contextvars."""
+
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         incoming = request.headers.get(TRACE_HEADER)
-        # Generate if missing so direct curl tests still produce a trace id, but the
-        # gateway is expected to always propagate one (verified in test_tracing.py).
+        # Generate if missing so direct probes still produce a correlation ID,
+        # though the gateway is expected to always propagate one.
         trace_id = incoming if incoming else str(uuid.uuid4())
         request.state.trace_id = trace_id
 
@@ -120,7 +122,9 @@ class TracingMiddleware(BaseHTTPMiddleware):
 
 
 class AccessLogMiddleware(BaseHTTPMiddleware):
-    _SKIP = {"/health", "/metrics", "/prometheus"}
+    """One structured JSON line per HTTP request. Probe paths are skipped."""
+
+    _SKIP = frozenset({"/health", "/metrics", "/prometheus"})
 
     def __init__(self, app: Any, logger_name: str = "http_access") -> None:
         super().__init__(app)
