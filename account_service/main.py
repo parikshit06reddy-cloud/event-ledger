@@ -69,13 +69,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     app = FastAPI(title="Account Service", lifespan=lifespan)
 
-    # Middleware (Starlette runs them outer→inner in REVERSE add order):
-    #   1. TracingMiddleware     — bind trace_id first
-    #   2. AccessLogMiddleware   — emit structured access log
-    #   3. MetricsMiddleware     — record duration histogram + counters
+    # Middleware order: Starlette wraps in REVERSE add order. TracingMiddleware
+    # is the outermost wrapper so trace_id is bound before any other log line.
     app.add_middleware(MetricsMiddleware, metrics=metrics)
     app.add_middleware(AccessLogMiddleware)
-    app.add_middleware(TracingMiddleware)
+    app.add_middleware(TracingMiddleware, service_name=settings.service_name)
     instrument_app(app)
     install_exception_handlers(app)
 
@@ -92,9 +90,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         if tx.accountId != account_id:
             # URL is the source of truth. Refuse a mismatched body to prevent
             # the caller from accidentally routing a transaction to the wrong
-            # account.
+            # account. 400 for client-input errors per the spec.
             return build_error(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_400_BAD_REQUEST,
                 code=ErrorCode.ACCOUNT_ID_MISMATCH,
                 message="accountId in body does not match the URL path parameter.",
                 trace_id=request.state.trace_id,

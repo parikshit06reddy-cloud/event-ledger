@@ -8,16 +8,19 @@ Identical shape to the gateway:
     }
 
 Intentionally duplicated from the gateway module so the two services have
-no shared Python imports (REQUIREMENT 4: service separation).
+no shared Python imports (REQUIREMENT 5: service separation).
 """
 from __future__ import annotations
 
 from typing import Any, Optional
 
+import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = structlog.get_logger()
 
 
 def _trace_id(request: Request) -> str:
@@ -58,8 +61,9 @@ def install_exception_handlers(app: FastAPI) -> None:
             }
             for err in exc.errors()
         ]
+        # HTTP 400 per the spec (FastAPI defaults to 422; we override for compliance).
         return build_error(
-            status_code=422,
+            status_code=400,
             code=ErrorCode.VALIDATION_ERROR,
             message="One or more fields failed validation.",
             trace_id=_trace_id(request),
@@ -76,4 +80,14 @@ def install_exception_handlers(app: FastAPI) -> None:
             message=str(exc.detail) if exc.detail else "",
             trace_id=_trace_id(request),
             headers=exc.headers,
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("unhandled_exception", path=request.url.path, error=str(exc))
+        return build_error(
+            status_code=500,
+            code=ErrorCode.INTERNAL_ERROR,
+            message="An unexpected internal error occurred.",
+            trace_id=_trace_id(request),
         )
